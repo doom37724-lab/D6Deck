@@ -3,6 +3,12 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
+## Next version (not on GitHub yet)
+
+### Changed
+- **Game Mode also quits Roblox** when it's hiding in the system tray (newer Roblox starts itself
+  in the tray after Windows starts). If you're actually playing Roblox, Game Mode leaves it alone.
+
 ## 1.2.0 – 18 November 2026
 
 ### Added

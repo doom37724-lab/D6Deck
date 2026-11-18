@@ -1114,7 +1114,11 @@ GAME_MODE_MIN_MB = 150
 # Background apps that hide in the tray and hold memory (or graphics memory) - Game mode
 # quits these fully, even with no window. LM Studio keeps its AI model in the graphics card.
 # Nothing here holds unsaved work. A key can add more with "also": ["app.exe", ...].
-GAME_MODE_QUIT = {"lm studio.exe", "llama-server.exe", "curseforge.exe", "curse.agent.host.exe"}
+GAME_MODE_QUIT = {"lm studio.exe", "llama-server.exe", "curseforge.exe", "curse.agent.host.exe",
+                  "robloxplayerbeta.exe", "robloxcrashhandler.exe"}
+# Games that also sit hidden in the tray: quit them only while their game window isn't open,
+# so pressing Game Mode in the middle of a Roblox game never closes it.
+GAME_MODE_QUIT_IF_HIDDEN = {"robloxplayerbeta.exe": {"robloxplayerbeta.exe", "robloxcrashhandler.exe"}}
 
 
 def _process_memory_mb():
@@ -1186,7 +1190,12 @@ def game_mode_targets(a=None):
     min_mb = float(a.get("min_mb", GAME_MODE_MIN_MB))
     quit_these = (GAME_MODE_QUIT | {str(x).lower() for x in a.get("also", [])}) - keep
     mem = _process_memory_mb()
-    hits = [(exe, mem.get(exe, 0), wins) for exe, wins in _app_windows().items()
+    windows = _app_windows()
+    for game, family in GAME_MODE_QUIT_IF_HIDDEN.items():
+        if game in windows:  # being played right now: leave it (and its helpers) alone
+            quit_these -= family
+            keep = keep | family
+    hits = [(exe, mem.get(exe, 0), wins) for exe, wins in windows.items()
             if exe not in keep and exe not in quit_these and mem.get(exe, 0) >= min_mb]
     hits += [(exe, mem[exe], None) for exe in quit_these if exe in mem]  # None = quit fully
     return sorted(hits, key=lambda h: -h[1])
