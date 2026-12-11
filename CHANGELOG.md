@@ -3,11 +3,40 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
-## Next version (not on GitHub yet)
+## 1.3.0 – 11 December 2026
+
+### Added
+- **Keys go dark when the PC's screen turns off**, and light up again when it comes back or
+  you press a key. Turn this off with `"dark_when_screen_off": false` in config.json.
+- **A watchdog:** if D6Deck ever gets stuck for a minute, it writes down where in
+  d6deck.log and restarts itself.
+- **Keep-alive:** D6Deck sends the D6 a small "still here" message every 10 seconds, like other
+  apps for this kind of deck. Turn it off with `"keep_alive": false` if it causes trouble.
+- The log now says when the D6 has been missing for a while (every 10 minutes) and when it
+  comes back.
 
 ### Changed
 - **Game Mode also quits Roblox** when it's hiding in the system tray (newer Roblox starts itself
   in the tray after Windows starts). If you're actually playing Roblox, Game Mode leaves it alone.
+- Key actions (opening apps, web pages, shortcuts, Spotify like) and volume now run on helper
+  threads, so a slow app or an admin prompt can't freeze the deck.
+- Web link keys only open real links (https://, app links like obsidian://). A bare
+  "www.site.com" still works; file paths need an "open app" key.
+- Needs hidapi 0.14 or newer (older ones could wait forever on a stuck D6).
+
+### Fixed
+- **Deck stuck after the PC wakes up:** D6Deck now reconnects to the D6 fresh after sleep,
+  even when Windows doesn't say it woke up.
+- A cancelled shutdown no longer leaves the deck dark.
+- Sleep and wake news arriving close together can't overwrite each other any more.
+- The Spotify keys recover if Windows' media service stops answering, instead of freezing on
+  an old song.
+- Settings files are saved safely, so a crash mid-save can't leave them broken. A damaged
+  state.json or config.json no longer stops D6Deck starting.
+- If buttons.json is damaged, the settings window now says so and keeps a copy of it, instead
+  of quietly showing the default buttons.
+- Picking the screen saver file that's already in use no longer deletes it.
+- Restart in the settings window could leave D6Deck not running if the old copy was slow to close.
 
 ## 1.2.0 – 18 November 2026
 

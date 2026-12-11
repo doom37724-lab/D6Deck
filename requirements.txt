@@ -1,4 +1,4 @@
-hidapi
+hidapi>=0.14
 pillow
 pynput
 pycaw

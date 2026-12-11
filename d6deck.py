@@ -37,9 +37,11 @@ Spotify info (cover, title, time left) is read from Windows' own "now playing"
 data for the Spotify desktop app. Nothing is sent over the internet.
 """
 import argparse
+import faulthandler
 import json
 import math
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -81,7 +83,7 @@ OFFSCREEN_DONE_PATH = BASE / "d6deck.offscreen.done"  # the answer: "ok" or "err
 OFFSCREEN_W, OFFSCREEN_H = 800, 480
 LOG_PATH = BASE / "d6deck.log"
 MUTEX_NAME = "Local\\d6deck_single_instance"
-VERSION = "1.2.0"  # also update CHANGELOG.md when this changes
+VERSION = "1.3.0"  # also update CHANGELOG.md when this changes
 
 DEFAULT_CONFIG = {
     "brightness": 70,
@@ -97,6 +99,11 @@ DEFAULT_CONFIG = {
     # Send several key pictures, then show them together (about twice as fast).
     # Set to false if keys ever fail to update.
     "fast_draw": True,
+    # Turn the keys dark when Windows turns the PC's screen off (any key lights them again).
+    "dark_when_screen_off": True,
+    # Send the D6 a small "still here" message every 10 seconds, like other apps for this
+    # family of decks do. Set to false if it ever causes trouble.
+    "keep_alive": True,
 }
 
 
@@ -132,7 +139,14 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    """Save safely: write a temporary file first, then swap it in, so a crash or power cut
+    in the middle can never leave a half-written (and then unreadable) settings file."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2, ensure_ascii=False))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def load_config():
@@ -141,13 +155,21 @@ def load_config():
         write_json(CONFIG_PATH, DEFAULT_CONFIG)
         print(f"Created {CONFIG_PATH}")
     cfg = read_json(CONFIG_PATH, {}) or {}
+    if not isinstance(cfg, dict):  # e.g. a hand edit left a list in it
+        log("config.json isn't in the right shape - using the default settings")
+        cfg = {}
     for k, v in DEFAULT_CONFIG.items():
         cfg.setdefault(k, v)
     cfg["screensaver"] = {**DEFAULT_CONFIG["screensaver"], **(cfg.get("screensaver") or {})}
     state = read_json(STATE_PATH, {}) or {}  # what was last chosen on the deck wins
+    if not isinstance(state, dict):
+        state = {}
     cfg["state"] = state
     if "brightness" in state:
-        cfg["brightness"] = int(state["brightness"])
+        try:
+            cfg["brightness"] = max(MIN_BRIGHTNESS, min(100, int(state["brightness"])))
+        except (TypeError, ValueError):
+            pass
     if state.get("theme"):
         cfg["theme"] = state["theme"]
     if cfg["theme"] not in look.THEMES:
@@ -216,7 +238,7 @@ def pick_interface(cfg):
         raise DeckNotFound("D6 not found (VID 3142 / PID 0007). Is it plugged in, "
                            "and is the Fifine app closed?")
     idx = cfg.get("interface_index")
-    if idx is not None:
+    if isinstance(idx, int) and 0 <= idx < len(ifs):
         return ifs[idx]
     for i in ifs:  # prefer the vendor-defined interface
         if i.get("usage_page", 0) >= 0xFF00:
@@ -230,7 +252,11 @@ class Deck:
         info = pick_interface(cfg)
         self.dev = hid.device()
         self.dev.open_path(info["path"])
-        self.dev.set_nonblocking(True)  # read() with a timeout still waits; without, it doesn't
+        try:
+            self.dev.set_nonblocking(True)  # read() with a timeout still waits; without, it doesn't
+        except Exception:
+            self.close()  # don't leave the D6 half-open
+            raise
         self.presses = []  # key presses caught while drawing, not handled yet
         print(f"Opened D6 interface (usage_page=0x{info.get('usage_page', 0):04x}, "
               f"interface={info.get('interface_number')})")
@@ -294,6 +320,11 @@ class Deck:
         """Put every picture sent so far on the screens."""
         self.cmd(b"STP")
 
+    def keep_alive(self):
+        """A small "the PC is still here" message (the same one other apps for Mirabox-style
+        decks send now and then)."""
+        self.cmd(b"CONNECT")
+
     def power_off(self):
         """Tell the D6 the PC is going away (clear with the "DC" mark, then sleep), so it
         doesn't sit frozen on the last picture. Any later command (wake) brings it back."""
@@ -333,27 +364,47 @@ class Deck:
 
 # ----------------------------------------------------------------- PC shutdown / sleep
 class PowerWatcher(threading.Thread):
-    """Listens for Windows shutting down, going to sleep and waking up (with a hidden window,
-    which is how Windows tells apps). The run loop picks the news up with take(); for
-    shutdown/sleep Windows is held for a moment until the D6 has been put to sleep."""
+    """Listens for Windows shutting down, going to sleep, waking up, and turning the PC's
+    screen off and on (with a hidden window, which is how Windows tells apps). The run loop
+    picks the news up with take(); for shutdown/sleep Windows is held for a moment until the
+    D6 has been put to sleep.
+
+    News waits in a queue, so two things happening close together (sleep, then wake) can't
+    overwrite each other. News: "off" (shutdown/sleep), "on" (woke up, or a shutdown was
+    cancelled), "display_off" and "display_on"."""
+
+    OFF_GRACE_SECONDS = 90  # after "off", don't reconnect and light up for this long
 
     def __init__(self):
         super().__init__(daemon=True, name="power")
-        self.pending = None
+        self.news = queue.Queue()
         self.handled = threading.Event()
+        self.off_since = None  # wall-clock time of the last "off" not yet followed by "on"
 
     def tell(self, what, hold=0.0):
+        if what == "off":
+            self.off_since = time.time()
+        elif what == "on":
+            self.off_since = None
         self.handled.clear()
-        self.pending = what
+        self.news.put(what)
         if hold:
             self.handled.wait(hold)
 
     def take(self):
-        what, self.pending = self.pending, None
-        return what
+        """The oldest piece of news not handled yet, or None."""
+        try:
+            return self.news.get_nowait()
+        except queue.Empty:
+            return None
 
     def done(self):
         self.handled.set()
+
+    def going_off(self):
+        """True while the PC is shutting down or going to sleep (so: leave the D6 dark)."""
+        since = self.off_since
+        return since is not None and time.time() - since < self.OFF_GRACE_SECONDS
 
     def run(self):
         import ctypes
@@ -364,19 +415,41 @@ class PowerWatcher(threading.Thread):
         u.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         u.DefWindowProcW.restype = LRESULT
 
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort),
+                        ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
+
+        class POWERBROADCAST_SETTING(ctypes.Structure):
+            _fields_ = [("PowerSetting", GUID), ("DataLength", wintypes.DWORD),
+                        ("Data", wintypes.DWORD)]
+
+        # GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}: screen on/off/dimmed
+        display_guid = GUID(0x6FE69556, 0x704A, 0x47A0,
+                            (ctypes.c_ubyte * 8)(0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47))
+
         def proc(hwnd, msg, wp, lp):
             try:
                 if msg == 0x0011:  # WM_QUERYENDSESSION: Windows is about to shut down / log off
                     self.tell("off", hold=3.0)
                     return 1
-                if msg == 0x0016 and wp:  # WM_ENDSESSION: it really is
-                    self.tell("off", hold=3.0)
+                if msg == 0x0016:  # WM_ENDSESSION
+                    if wp:  # it really is shutting down
+                        self.tell("off", hold=3.0)
+                    else:  # the shutdown was cancelled: bring the D6 back
+                        self.tell("on")
                     return 0
                 if msg == 0x0218:  # WM_POWERBROADCAST
                     if wp == 4:  # PBT_APMSUSPEND: going to sleep
                         self.tell("off", hold=2.0)
-                    elif wp in (7, 0x12):  # woke up
+                    elif wp in (7, 0x12):  # PBT_APMRESUMESUSPEND / PBT_APMRESUMEAUTOMATIC: woke up
                         self.tell("on")
+                    elif wp == 0x8013 and lp:  # PBT_POWERSETTINGCHANGE
+                        s = ctypes.cast(lp, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
+                        if bytes(s.PowerSetting) == bytes(display_guid) and s.DataLength >= 4:
+                            if s.Data == 0:
+                                self.tell("display_off")
+                            elif s.Data == 1:
+                                self.tell("display_on")
                     return 1
             except Exception:
                 pass
@@ -400,6 +473,15 @@ class PowerWatcher(threading.Thread):
         if not hwnd:
             log("Power watcher could not start")
             return
+        try:  # also tell us when the PC's screen turns off and on
+            u.RegisterPowerSettingNotification.restype = ctypes.c_void_p
+            u.RegisterPowerSettingNotification.argtypes = [wintypes.HANDLE, ctypes.POINTER(GUID),
+                                                           wintypes.DWORD]
+            self._display_note = u.RegisterPowerSettingNotification(hwnd, ctypes.byref(display_guid), 0)
+            if not self._display_note:
+                log("Could not ask Windows about the screen turning off")
+        except Exception as e:
+            log(f"Could not ask Windows about the screen turning off: {e}")
         msg = wintypes.MSG()
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             u.TranslateMessage(ctypes.byref(msg))
@@ -437,22 +519,42 @@ class MediaWatcher(threading.Thread):
             self.error = f"{type(e).__name__}: {e}"
             log("Spotify widgets disabled (packages missing?): " + self.error)
             return
-        try:
-            asyncio.run(self._main(Mgr, PS, Buffer, DataReader, InputStreamOptions))
-        except Exception:
-            log("Spotify watcher stopped:\n" + traceback.format_exc())
+        # If the watcher ever falls over (Windows' media service restarting, sleep/wake...),
+        # start it again instead of leaving the Spotify keys stuck on an old song.
+        last, pause = None, 5
+        while not self.stop_flag:
+            try:
+                asyncio.run(self._main(Mgr, PS, Buffer, DataReader, InputStreamOptions))
+                pause = 5
+            except Exception as e:
+                msg = f"{type(e).__name__}: {str(e) or 'no answer in time'}"
+                if msg != last:  # say it once, not every few seconds
+                    log(f"Spotify watcher stopped ({msg}); it will keep trying")
+                    last = msg
+                pause = min(60, pause * 2)
+            with self.lock:
+                self.snap = None
+            for _ in range(int(pause * 10)):
+                if self.stop_flag:
+                    return
+                time.sleep(0.1)
+
+    TIMEOUT = 5.0  # seconds to wait for any one answer from Windows' media service
 
     @staticmethod
     async def _read_cover(props, Buffer, DataReader, InputStreamOptions):
+        import asyncio
         try:
             th = props.thumbnail
             if th is None:
                 return None
-            stream = await th.open_read_async()
+            stream = await asyncio.wait_for(th.open_read_async(), MediaWatcher.TIMEOUT)
             size = int(stream.size)
             if size <= 0 or size > 8_000_000:
                 return None
-            buf = await stream.read_async(Buffer(size), size, InputStreamOptions.READ_AHEAD)
+            buf = await asyncio.wait_for(
+                stream.read_async(Buffer(size), size, InputStreamOptions.READ_AHEAD),
+                MediaWatcher.TIMEOUT)
             try:
                 data = bytes(memoryview(buf))[:buf.length]
             except TypeError:  # older pywinrt without buffer protocol
@@ -467,8 +569,8 @@ class MediaWatcher(threading.Thread):
 
     async def _main(self, Mgr, PS, Buffer, DataReader, InputStreamOptions):
         import asyncio
-        mgr = await Mgr.request_async()
-        cover_for, cover, last_err = None, None, None
+        mgr = await asyncio.wait_for(Mgr.request_async(), self.TIMEOUT)
+        cover_for, cover, last_err, errors = None, None, None, 0
         while not self.stop_flag:
             try:
                 sess = None
@@ -478,11 +580,15 @@ class MediaWatcher(threading.Thread):
                         break
                 snap = None
                 if sess is not None:
-                    props = await sess.try_get_media_properties_async()
+                    props = await asyncio.wait_for(sess.try_get_media_properties_async(),
+                                                   self.TIMEOUT)
+                    tl = sess.get_timeline_properties()
+                    info = sess.get_playback_info()
+                    if props is None or tl is None or info is None:
+                        raise RuntimeError("Spotify gave no song details")
                     title, artist = props.title or "", props.artist or ""
                     key = f"{title}\x00{artist}\x00{props.album_title or ''}"
-                    tl = sess.get_timeline_properties()
-                    playing = sess.get_playback_info().playback_status == PS.PLAYING
+                    playing = info.playback_status == PS.PLAYING
                     start = tl.start_time.total_seconds()
                     dur = max(0.0, tl.end_time.total_seconds() - start)
                     pos = tl.position.total_seconds() - start
@@ -508,25 +614,49 @@ class MediaWatcher(threading.Thread):
                             "pos": pos, "dur": dur, "mono": time.monotonic(), "cover": cover}
                 with self.lock:
                     self.snap = snap
+                errors, last_err = 0, None
             except Exception as e:
-                msg = f"{type(e).__name__}: {e}"
+                msg = f"{type(e).__name__}: {str(e) or 'no answer in time'}"
                 if msg != last_err:
                     log("Spotify poll error: " + msg)
                     last_err = msg
+                with self.lock:
+                    self.snap = None  # don't keep counting down an old song
+                errors += 1
+                if errors >= 3:  # Windows' media service may have restarted: ask again
+                    errors = 0
+                    try:
+                        mgr = await asyncio.wait_for(Mgr.request_async(), self.TIMEOUT)
+                    except Exception:
+                        pass
             await asyncio.sleep(0.7)
 
 
 class VolumeReader:
-    """Reads and sets the Windows master volume (needs the pycaw package)."""
+    """Reads and sets the Windows master volume (needs the pycaw package).
+
+    All talking to Windows' sound service happens on a helper thread of its own. Before,
+    it happened on the thread that runs the deck, so if the sound service got stuck (it can
+    after sleep, or when headphones are plugged in or out) the whole deck froze with it.
+    Now the deck only ever reads the last known value, which never waits."""
 
     def __init__(self):
-        self.ep = None
-        self.acquired = 0.0
-        self.last_try = 0.0
         self.disabled = False
-        self.cache = (0.0, None)
+        self.available = True  # False while the speakers can't be opened
+        self.value = None      # (percent, muted) or None
+        self.asked = 0.0       # when the deck last wanted the volume
+        self.jobs = queue.Queue()
+        self.thread = None
+        self.lock = threading.Lock()
 
-    def _acquire(self):
+    def _start(self):
+        with self.lock:
+            if self.thread is None and not self.disabled:
+                self.thread = threading.Thread(target=self._run, daemon=True, name="volume")
+                self.thread.start()
+
+    @staticmethod
+    def _acquire():
         from pycaw.pycaw import AudioUtilities
         dev = AudioUtilities.GetSpeakers()
         try:
@@ -541,61 +671,88 @@ class VolumeReader:
                       POINTER(IAudioEndpointVolume))
         return ep
 
-    def _endpoint(self):
-        if self.disabled:
-            return None
-        now = time.monotonic()
-        if self.ep is not None and now - self.acquired > 60:
-            self.ep = None  # re-fetch now and then in case the output device changed
-        if self.ep is None:
-            if now - self.last_try < 3:
-                return None
-            self.last_try = now
+    def _run(self):
+        try:
+            import comtypes
+            comtypes.CoInitialize()  # this thread gets its own connection to Windows
+        except ImportError as e:
+            self.disabled, self.available = True, False
+            log(f"Volume reading disabled (install pycaw): {e}")
+            return
+        except Exception:
+            pass  # already set up on this thread
+        ep, acquired, last_try, last_read, last_err = None, 0.0, 0.0, 0.0, None
+        while True:
             try:
-                self.ep = self._acquire()
-                self.acquired = now
-            except ImportError as e:
-                self.disabled = True
-                log(f"Volume reading disabled (install pycaw): {e}")
+                job = self.jobs.get(timeout=0.3)
+            except queue.Empty:
+                job = None
+            now = time.monotonic()
+            if ep is not None and now - acquired > 60:
+                ep = None  # re-fetch now and then in case the output device changed
+            if ep is None and now - last_try >= 3:
+                last_try = now
+                try:
+                    ep, acquired = self._acquire(), now
+                    self.available = True
+                except ImportError as e:
+                    self.disabled, self.available = True, False
+                    log(f"Volume reading disabled (install pycaw): {e}")
+                    return
+                except Exception as e:
+                    self.available = False
+                    msg = f"{type(e).__name__}: {e}"
+                    if msg != last_err:
+                        log(f"Could not open the speakers: {msg}")
+                        last_err = msg
+            if ep is None:
+                continue
+            try:
+                if job is not None:
+                    what, arg = job
+                    if what == "change":
+                        cur = int(round(ep.GetMasterVolumeLevelScalar() * 100))
+                        new = max(0, min(100, cur + int(arg)))
+                        ep.SetMasterVolumeLevelScalar(new / 100, None)
+                        if arg > 0 and ep.GetMute():
+                            ep.SetMute(0, None)
+                    elif what == "mute":
+                        ep.SetMute(0 if ep.GetMute() else 1, None)
+                    last_read = 0.0  # show the new volume straight away
+                # Only keep reading while a volume key is on screen (asked recently).
+                if now - self.asked < 5 and (job is not None or now - last_read >= 0.3):
+                    self.value = (int(round(ep.GetMasterVolumeLevelScalar() * 100)),
+                                  bool(ep.GetMute()))
+                    last_read = now
+                last_err = None
             except Exception as e:
-                log(f"Could not open the speakers: {type(e).__name__}: {e}")
-        return self.ep
+                msg = f"{type(e).__name__}: {e}"
+                if msg != last_err:
+                    log(f"Volume read failed: {msg}")
+                    last_err = msg
+                ep, self.value = None, None
 
     def read(self, max_age=0.3):
-        """(percent, muted) or None. Cached briefly so the loop stays light."""
-        t, v = self.cache
-        if time.monotonic() - t < max_age:
-            return v
-        v = None
-        ep = self._endpoint()
-        if ep is not None:
-            try:
-                v = (int(round(ep.GetMasterVolumeLevelScalar() * 100)), bool(ep.GetMute()))
-            except Exception as e:
-                log(f"Volume read failed: {type(e).__name__}: {e}")
-                self.ep = None
-        self.cache = (time.monotonic(), v)
-        return v
+        """(percent, muted) or None. Never waits: it's the last value the helper read."""
+        self.asked = time.monotonic()
+        self._start()
+        return self.value
 
     def change(self, delta):
         """Move volume by delta percent. False if pycaw isn't usable."""
-        ep = self._endpoint()
-        if ep is None:
+        self._start()
+        if self.disabled or not self.available:
             return False
-        cur = int(round(ep.GetMasterVolumeLevelScalar() * 100))
-        new = max(0, min(100, cur + int(delta)))
-        ep.SetMasterVolumeLevelScalar(new / 100, None)
-        if delta > 0 and ep.GetMute():
-            ep.SetMute(0, None)
-        self.cache = (0.0, None)
+        self.asked = time.monotonic()
+        self.jobs.put(("change", int(delta)))
         return True
 
     def toggle_mute(self):
-        ep = self._endpoint()
-        if ep is None:
+        self._start()
+        if self.disabled or not self.available:
             return False
-        ep.SetMute(0 if ep.GetMute() else 1, None)
-        self.cache = (0.0, None)
+        self.asked = time.monotonic()
+        self.jobs.put(("mute", None))
         return True
 
 
@@ -992,6 +1149,15 @@ def do_action(a):
     elif t == "launch_admin":
         launch_admin(v, a.get("args", ""))
     elif t == "url":
+        # Only real web/app links (https://..., obsidian://, spotify:...). A plain file path
+        # or "file:" link here would open a program, which is what "launch" is for.
+        v = v.strip()
+        if v and ":" not in v and "\\" not in v and not v.startswith("/"):
+            v = "https://" + v  # "www.youtube.com" means the website
+        scheme = v.split(":", 1)[0].lower() if ":" in v else ""
+        if len(scheme) < 2 or not scheme.replace("+", "").replace(".", "").replace("-", "").isalnum() \
+                or scheme == "file":
+            raise ValueError(f"not a web link: {v!r} (use an \"open app\" key for programs and files)")
         webbrowser.open(v)
     elif t == "command":
         subprocess.Popen(v, shell=True)
@@ -1209,8 +1375,11 @@ def game_mode(a=None):
     targets = game_mode_targets(a)
     for exe, mb, wins in targets:
         if wins is None:  # a tray app: end it and everything it started
-            subprocess.run(["taskkill", "/F", "/T", "/IM", exe], capture_output=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/IM", exe], capture_output=True,
+                               timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except subprocess.TimeoutExpired:
+                log(f"Game mode: {exe} didn't close in time")
             log(f"Game mode: quit {exe} ({mb:.0f} MB)")
         else:
             for hwnd in wins:
@@ -1244,6 +1413,88 @@ def run_action(a, live):
             do_action({"type": "hotkey", "target": "media_volume_mute"})
     else:
         do_action(a)
+
+
+class ActionWorker:
+    """Runs key actions (open an app, a web page, a shortcut, Spotify like...) on a helper
+    thread. Some of these can take a while or wait on another program (an admin prompt
+    waits until you answer it, a stuck app can hold up a window switch). Before, the deck
+    waited with them and looked frozen; now it keeps going and shows the result after."""
+
+    def __init__(self, live):
+        self.live = live
+        self.jobs = queue.Queue()
+        self.results = queue.Queue()
+        threading.Thread(target=self._run, daemon=True, name="actions").start()
+
+    def submit(self, pos, k, a):
+        self.jobs.put((pos, k, a))
+
+    def _run(self):
+        try:
+            import comtypes
+            comtypes.CoInitialize()  # some Windows calls (opening files, shortcuts) like this
+        except Exception:
+            pass
+        while True:
+            pos, k, a = self.jobs.get()
+            try:
+                run_action(a, self.live)
+                self.results.put((pos, k, a, None))
+            except Exception as e:
+                self.results.put((pos, k, a, e))
+
+    def finished(self):
+        """Actions that have finished since last time: [(pos, key, action, error or None)]."""
+        out = []
+        while True:
+            try:
+                out.append(self.results.get_nowait())
+            except queue.Empty:
+                return out
+
+
+class Watchdog(threading.Thread):
+    """If the loop that runs the deck ever gets stuck for a full minute, write down where it
+    was stuck (in d6deck.log) and restart D6Deck, instead of leaving a frozen deck."""
+
+    LIMIT = 60.0  # seconds
+
+    def __init__(self):
+        super().__init__(daemon=True, name="watchdog")
+        self.last = time.monotonic()
+        self.paused = 0  # > 0 while doing something slow on purpose (like saving a picture)
+
+    def beat(self):
+        self.last = time.monotonic()
+
+    def run(self):
+        before = time.monotonic()
+        while True:
+            time.sleep(5)
+            now = time.monotonic()
+            if now - before > 20:  # we were frozen too: the PC was asleep. Start counting again.
+                self.last = now
+            before = now
+            if self.paused or (POWER is not None and POWER.going_off()):
+                self.last = now
+                continue
+            if now - self.last > self.LIMIT:
+                log(f"The deck loop has been stuck for {now - self.last:.0f} s - restarting D6Deck. "
+                    "Where it was stuck:")
+                try:
+                    with open(LOG_PATH, "a", encoding="utf-8") as f:
+                        faulthandler.dump_traceback(file=f, all_threads=True)
+                except Exception:
+                    pass
+                try:
+                    release_instance()
+                    spawn_background("--wait")
+                finally:
+                    os._exit(3)
+
+
+WATCHDOG = None  # the Watchdog, once the deck is running
 
 
 def change_brightness(deck, cfg, delta):
@@ -1286,6 +1537,12 @@ class Session:
         self.game = None       # the game while one is being played
         self.armed_pos, self.armed_until = None, 0.0  # Quit needs a second press in time
         self.last_press = 0.0
+        self.screen_off_dark = False  # True while the keys are dark because the PC's screen is off
+        self.last_keep_alive = 0.0
+        self.tick_error = None  # the last drawing problem logged (so it isn't logged 10x a second)
+        if getattr(live, "actions", None) is None:  # one helper for the whole run
+            live.actions = ActionWorker(live)
+        self.actions = live.actions
 
     # ------------------------------------------------------------- drawing the pages
     def picture(self, pos):
@@ -1416,10 +1673,13 @@ class Session:
         """Windows is shutting down or going to sleep: put the D6 to sleep properly, so it
         doesn't freeze on the last picture. A key press (or the PC waking) brings it back."""
         try:
+            if self.dark:
+                return  # already asleep (Windows sends this news more than once on shutdown)
             self.anims.clear()
             self.saver = None
             self.game = None
             self.sleeping = self.dark = True
+            self.screen_off_dark = False
             self.deck.power_off()
             self.screen.wiped()
             log("PC shutting down or sleeping - D6 put to sleep")
@@ -1450,11 +1710,18 @@ class Session:
         self.anims.clear()
         self.saver = None
         self.game = None
-        self.deck.brightness(0)
-        self.deck.set_offscreen(pic)
-        log(f"Saved off-screen picture in the D6: {src} - letting it rest")
-        time.sleep(OFFSCREEN_REST_SECONDS)  # nothing else is sent until it has finished storing
-        drain(self.deck, 0.2)
+        if WATCHDOG:
+            WATCHDOG.paused += 1
+        try:
+            self.deck.brightness(0)
+            self.deck.set_offscreen(pic)
+            log(f"Saved off-screen picture in the D6: {src} - letting it rest")
+            time.sleep(OFFSCREEN_REST_SECONDS)  # nothing else is sent until it has finished storing
+            drain(self.deck, 0.2)
+        finally:
+            if WATCHDOG:
+                WATCHDOG.paused -= 1
+                WATCHDOG.beat()
         OFFSCREEN_DONE_PATH.write_text(result, encoding="utf-8")
         self.screen.wiped()
         self.dark = False
@@ -1462,7 +1729,23 @@ class Session:
         self.deck.wake()
         self.light_up(first=True)
 
+    def screen_turned_off(self):
+        """Windows turned the PC's screen off: turn the keys dark too, and stop any screen
+        saver, so the D6 isn't drawing all night. A key press (or the screen coming back)
+        lights them up again. Keys still work: the first press just wakes them."""
+        if self.dark or self.screen_off_dark or not self.cfg.get("dark_when_screen_off", True):
+            return
+        if self.game is not None:
+            self.game = None
+        self.anims.clear()
+        self.saver = None
+        self.sleeping = self.screen_off_dark = True
+        blank(self.deck)
+        self.screen.wiped()
+        log("PC screen turned off - keys dark")
+
     def wake_up(self):
+        self.screen_off_dark = False
         if self.dark:
             self.deck.wake()
             self.dark = False
@@ -1626,14 +1909,17 @@ class Session:
         self.anims[pos].append((t0 + (frames[-1][0] if frames else 0) + hold, None))
 
     def do(self, pos, k, a):
-        """Everything else a key can do (open apps, shortcuts, volume, Spotify...)."""
+        """Everything else a key can do (open apps, shortcuts, volume, Spotify...). It runs
+        on a helper thread; action_done() shows how it went once it has finished."""
+        self.actions.submit(pos, k, a)
+
+    def action_done(self, pos, k, a, error):
         t = a.get("type")
-        try:  # none of this talks to the D6, so a failure must not drop the connection
-            run_action(a, self.live)
-            ok = True
-        except Exception as e:
-            ok = False
-            log(f"Key {pos} ({k.get('label') or k.get('widget')}) failed: {e}")
+        ok = error is None
+        if not ok:
+            log(f"Key {pos} ({k.get('label') or k.get('widget')}) failed: {error}")
+        if self.sleeping or self.game is not None or self.keys.get(pos) is not k:
+            return  # the page changed meanwhile: nothing to show it on
         if not ok:  # e.g. you said No to the admin prompt
             self.flash(pos, self.relabeled(k, "Failed", "#555555"), 1.5)
         elif t == "spotify_like" or (t == "obsidian" and a.get("do") == "clip"):
@@ -1646,21 +1932,39 @@ class Session:
     def run(self):
         self.deck.wake()
         self.light_up(first=True)
+        stamp_mono, stamp_wall = time.monotonic(), time.time()
         while True:
+            if WATCHDOG:
+                WATCHDOG.beat()
             if STOP_PATH.exists():
                 return "stop"
             if RELOAD_PATH.exists():
                 self.reload()
-            news = POWER.take() if POWER else None
             if PRETEND_OFF_PATH.exists():
                 PRETEND_OFF_PATH.unlink(missing_ok=True)
-                news = "off"
-            if news == "off":
                 self.pc_going_off()
-            elif news == "on" and self.dark:
-                self.wake_up()
+            while POWER:  # one piece of news at a time; "on" leaves the rest for next time
+                n = POWER.take()
+                if n is None:
+                    break
+                if n == "off":
+                    self.pc_going_off()
+                elif n == "on":
+                    log("PC woke up (or shutdown was cancelled) - reconnecting to the D6")
+                    return "reconnect"
+                elif n == "display_off":
+                    self.screen_turned_off()
+                elif n == "display_on" and self.screen_off_dark:
+                    log("PC screen turned on")
+                    self.wake_up()
             if OFFSCREEN_PATH.exists():
                 self.save_offscreen()
+            for pos, k, a, error in self.actions.finished():
+                self.action_done(pos, k, a, error)
+            if (self.cfg.get("keep_alive", True) and not self.dark
+                    and time.monotonic() - self.last_keep_alive >= 10):
+                self.last_keep_alive = time.monotonic()
+                self.deck.keep_alive()
             if self.game is not None:
                 wait = self.game.wait_ms
             elif self.saver is not None:
@@ -1668,8 +1972,9 @@ class Session:
             else:
                 wait = 15 if self.anims else 100
             code = self.deck.next_press(max(1, int(wait)))
-            if code is not None and time.time() - self.last_press >= 0.08:
-                self.last_press = time.time()
+            # monotonic: a change to the PC's clock (e.g. after waking up) can't block presses
+            if code is not None and time.monotonic() - self.last_press >= 0.08:
+                self.last_press = time.monotonic()
                 outcome = self.press(int(self.cfg["key_map"].get(str(code), code)))
                 if outcome:
                     return outcome
@@ -1677,9 +1982,36 @@ class Session:
             if self.game is not None:
                 self.in_game(self.game.tick, now)
             elif self.saver is not None:
-                self.saver.tick(now)
+                try:
+                    self.saver.tick(now)
+                except OSError:
+                    raise
+                except Exception:  # a broken screen saver must not take the deck down
+                    log("Screen saver problem:\n" + traceback.format_exc())
+                    self.saver = None
+                    blank(self.deck)
+                    self.screen.wiped()
             elif not self.sleeping:
-                self.tick_page(now)
+                try:
+                    self.tick_page(now)
+                    self.tick_error = None
+                except OSError:
+                    raise
+                except Exception as e:  # e.g. one live key can't be drawn: keep the rest going
+                    msg = f"{type(e).__name__}: {e}"
+                    if msg != self.tick_error:
+                        log("Problem drawing a key:\n" + traceback.format_exc())
+                        self.tick_error = msg
+                    self.anims.clear()
+            # One turn of this loop normally takes a split second. A long one means the PC
+            # was asleep in the middle of it (or the app was paused). The D6 may have been
+            # reset meanwhile, so start fresh: that works even when Windows didn't send a
+            # "woke up" message (some PCs don't).
+            gap = max(time.monotonic() - stamp_mono, time.time() - stamp_wall)
+            if gap > 30:
+                log(f"Nothing happened for {gap:.0f} s (PC asleep?) - reconnecting to the D6")
+                return "reconnect"
+            stamp_mono, stamp_wall = time.monotonic(), time.time()
 
 
 _mutex_handle = None
@@ -1698,6 +2030,8 @@ def single_instance(wait=0.0):
     end = time.monotonic() + wait
     while True:
         h = k32.CreateMutexW(None, False, MUTEX_NAME)
+        if not h:  # Windows couldn't make it at all: don't pretend we're the only copy
+            return False
         if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
             _mutex_handle = h
             return True
@@ -1739,6 +2073,33 @@ def spawn_background(*extra):
                      stderr=subprocess.DEVNULL, close_fds=True)
 
 
+def _wait_for_deck(seconds):
+    """Wait between tries to reach the D6. Returns "stop" if asked to stop. Also handles
+    news from Windows meanwhile, so a shutdown is never held up waiting for a D6 that isn't
+    there."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end or (POWER is not None and POWER.going_off()):
+        if WATCHDOG:
+            WATCHDOG.beat()
+        if STOP_PATH.exists():
+            return "stop"
+        while POWER:
+            n = POWER.take()
+            if n is None:
+                break
+            if n == "off":
+                POWER.done()  # nothing to put to sleep: let Windows carry on
+        time.sleep(0.1)
+    return None
+
+
+def _hid_count():
+    try:
+        return len(hid.enumerate())
+    except Exception:
+        return -1
+
+
 def cmd_run(cfg, args):
     if not single_instance(wait=15 if args.wait else 0):
         print("d6deck is already running (probably in the background).\n"
@@ -1747,28 +2108,44 @@ def cmd_run(cfg, args):
     STOP_PATH.unlink(missing_ok=True)
     RELOAD_PATH.unlink(missing_ok=True)
     PRETEND_OFF_PATH.unlink(missing_ok=True)
+    # An old "save this picture in the D6" note (e.g. the settings window was closed while
+    # it waited) must not make the D6 store a picture out of the blue later.
+    OFFSCREEN_PATH.unlink(missing_ok=True)
+    OFFSCREEN_DONE_PATH.unlink(missing_ok=True)
     log(f"d6deck {VERSION} started")
-    global POWER
+    global POWER, WATCHDOG
     if os.name == "nt" and POWER is None:
         POWER = PowerWatcher()
         POWER.start()
+    if WATCHDOG is None:
+        WATCHDOG = Watchdog()
+        WATCHDOG.start()
     live = Live(all_keys(cfg))
     announced_missing = False
+    missing_since, last_note = None, 0.0
     outcome = None
     try:
         while outcome is None:
             deck = None
             try:
                 deck = Deck(cfg, args.debug)
-                announced_missing = False
+                if missing_since is not None:
+                    log(f"Found the D6 again after {(time.monotonic() - missing_since) / 60:.0f} min")
+                announced_missing, missing_since = False, None
                 log("Connected to D6")
                 outcome = Session(deck, cfg, live).run()
                 if outcome in ("stop", "quit"):
                     blank(deck)  # leave the screens dark so it's clear the app is off
             except DeckNotFound:
+                now = time.monotonic()
                 if not announced_missing:
-                    log("D6 not found, waiting for it...")
-                    announced_missing = True
+                    log(f"D6 not found, waiting for it... (Windows sees {_hid_count()} "
+                        "USB input devices, but not the D6)")
+                    announced_missing, missing_since, last_note = True, now, now
+                elif now - last_note >= 600:  # a note every 10 minutes, so the log shows it's alive
+                    last_note = now
+                    log(f"Still waiting for the D6 ({(now - missing_since) / 60:.0f} min so far). "
+                        "If it stays missing, unplug it and plug it back in.")
             except (OSError, ValueError) as e:
                 log(f"Lost connection to D6 ({e}); will retry")
             except Exception:
@@ -1776,12 +2153,10 @@ def cmd_run(cfg, args):
             finally:
                 if deck:
                     deck.close()
+            if outcome == "reconnect":
+                outcome = None
             if outcome is None:
-                for _ in range(30):  # wait 3 s, but notice a stop request quickly
-                    if STOP_PATH.exists():
-                        outcome = "stop"
-                        break
-                    time.sleep(0.1)
+                outcome = _wait_for_deck(3)  # wait 3 s, but notice a stop request quickly
     except KeyboardInterrupt:
         outcome = "stop"
     live.close()
@@ -1821,7 +2196,8 @@ def cmd_install_startup(cfg, args):
            f'sh.Run "{run} run", 0, False\r\n')
     path = startup_vbs_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(vbs, encoding="mbcs" if os.name == "nt" else "utf-8")
+    # UTF-16 (with its marker) so a folder name with any letters in it still works.
+    path.write_text(vbs, encoding="utf-16" if os.name == "nt" else "utf-8")
     print(f"Installed. d6deck will start automatically when you log in.\n  ({path})")
     print("Don't move or delete this folder, or run install-startup again after moving it.")
 
@@ -2102,13 +2478,16 @@ class Host:
         return is_running()
 
     def control(self, what):
-        if what in ("stop", "restart") and is_running():
+        was_running = is_running()
+        if what in ("stop", "restart") and was_running:
             STOP_PATH.write_text("stop")
             for _ in range(100):
                 if not is_running():
                     break
                 time.sleep(0.1)
-        if what in ("start", "restart") and not is_running():
+        # For a restart, always start the new copy: with --wait it waits for the old one to
+        # finish closing, even if that takes longer than the 10 s above.
+        if (what == "restart" and was_running) or (what in ("start", "restart") and not is_running()):
             spawn_background("--wait")
 
     def startup(self, enable=None):
@@ -2125,12 +2504,20 @@ class Host:
             src = Path(src)
             if src.suffix.lower() not in SAVER_FILE_TYPES or not src.is_file():
                 raise ValueError("Pick a GIF or a picture (.gif, .png, .jpg, .webp)")
-        for ext in SAVER_FILE_TYPES:
-            (BASE / ("screensaver" + ext)).unlink(missing_ok=True)
         if not src:
+            for ext in SAVER_FILE_TYPES:
+                (BASE / ("screensaver" + ext)).unlink(missing_ok=True)
             return ""
         dest = BASE / ("screensaver" + src.suffix.lower())
-        shutil.copy2(src, dest)
+        if src.resolve() != dest.resolve():  # picking the one already in use changes nothing
+            # Copy first, then swap it in, so the old picture is only gone once the new one
+            # is safely there (before, picking the current file deleted it).
+            tmp = dest.with_name(dest.name + ".tmp")
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dest)
+        for ext in SAVER_FILE_TYPES:
+            if ext != dest.suffix:
+                (BASE / ("screensaver" + ext)).unlink(missing_ok=True)
         return dest.name
 
     def set_offscreen(self, src):

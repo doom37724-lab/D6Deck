@@ -254,10 +254,24 @@ class Core:
         """What is on disk now. A damaged file falls back to the factory look, never a crash."""
         data = self.host.load() or {}
         pages, settings = self.factory()
+        self.load_problem = None
         try:
             pages = clean_pages(data.get("pages"), self.base)
-        except Problem:
+        except Problem as e:
             pages = clean_pages(pages, self.base)
+            # Keep a copy of their buttons before anything can be saved over them.
+            where = ""
+            if not getattr(self, "kept_name", None):  # once, not every time this is read
+                kept = self.base / time.strftime("buttons.kept-%Y%m%d-%H%M%S.json")
+                try:
+                    kept.write_bytes((self.base / "buttons.json").read_bytes())
+                    self.kept_name = kept.name
+                except OSError:
+                    pass
+            if getattr(self, "kept_name", None):
+                where = f" Your own version was kept as {self.kept_name}."
+            self.load_problem = (f"Your buttons file has a problem ({e}), so the default "
+                                 f"buttons are showing.{where}")
         try:
             settings = clean_settings(data.get("settings"), settings, self.savers, self.base)
         except Problem:
@@ -656,6 +670,8 @@ class Window:
         self._styles()
 
         pages, settings = self.core.load()
+        if getattr(self.core, "load_problem", None):
+            self.root.after(800, lambda: self.toast(self.core.load_problem, "bad"))
         self.saved = {"pages": pages, "settings": settings}
         self.work = copy.deepcopy(self.saved)
         self.lists = {"themes": dict(look.THEMES), "icons": dict(look.ICONS), "colors": list(look.COLORS),
@@ -1107,25 +1123,33 @@ class Window:
         """Pick up finished pictures and errands (tkinter may only be used from this thread)."""
         try:
             while True:
-                kind, args, out = self.painter.results.get_nowait()
-                if kind == "errand":
-                    ok, value = out
-                    if not ok:
-                        self.toast(value, "bad")
-                    elif args:
-                        args(value)
-                elif kind == "deck":
-                    self._got_deck(args, out)
-                elif kind == "themes":
-                    self._got_themes(out)
-                elif kind == "icons":
-                    self.icon_pics = out
-                    if self.sel and self.kind_of(self.sel_key()) == "button":
-                        self.render_editor()
-        except queue.Empty:
-            pass
-        if self.root.winfo_exists():
-            self.root.after(40, self._poll)
+                try:
+                    kind, args, out = self.painter.results.get_nowait()
+                except queue.Empty:
+                    break
+                try:  # one bad result must not stop every later update
+                    if kind == "errand":
+                        ok, value = out
+                        if not ok:
+                            self.toast(value, "bad")
+                        elif args:
+                            args(value)
+                    elif kind == "deck":
+                        self._got_deck(args, out)
+                    elif kind == "themes":
+                        self._got_themes(out)
+                    elif kind == "icons":
+                        self.icon_pics = out
+                        if self.sel and self.kind_of(self.sel_key()) == "button":
+                            self.render_editor()
+                except Exception:
+                    traceback.print_exc()
+        finally:
+            try:
+                if self.root.winfo_exists():
+                    self.root.after(40, self._poll)
+            except tk.TclError:
+                pass  # the window is closing
 
     def _minute(self):
         """Clocks on the keys move on."""
@@ -2271,6 +2295,8 @@ class Window:
             name = work()
         except Problem as e:
             return self.toast(str(e), "bad")
+        except Exception as e:  # e.g. the file is in use or the disk is full
+            return self.toast(f"That didn't work: {e}", "bad")
         # Kept on the deck straight away, so it is not an "unsaved change".
         self.work["settings"]["saver_file"] = name
         self.saved["settings"]["saver_file"] = name
