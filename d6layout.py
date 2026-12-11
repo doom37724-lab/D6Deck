@@ -123,7 +123,29 @@ PAGE4 = {
           "action": {"type": "game_mode"}},
 }
 
-PAGES = [PAGE1, PAGE2, PAGE3, PAGE4]
+# Stream page: Twitch chat on the whole deck, Streamlabs mute keys, Twitch info and mod keys.
+# Mute keys find the Streamlabs source by name ("Mic" finds "Microphone (...)").
+PAGE_STREAM = {
+    "1": {"label": "Chat view", "icon": "chat", "color": "#6441a5",
+          "action": {"type": "chat_view"}},
+    "2": {"widget": "tw_viewers", "color": "#3b1f6b"},
+    "3": {"widget": "tw_followers", "color": "#6b1f4b"},
+    "4": {"widget": "tw_slow", "color": "#2a2f3a", "action": {"type": "tw_slow", "seconds": 30}},
+    "5": {"widget": "tw_emote", "color": "#2a2f3a", "action": {"type": "tw_emote"}},
+    "6": {"widget": "sl_mute", "label": "Mic", "color": "#14532d",
+          "action": {"type": "sl_mute", "source": "Mic"}},
+    "7": {"widget": "sl_mute", "label": "Desktop", "color": "#14532d",
+          "action": {"type": "sl_mute", "source": "Desktop Audio"}},
+    "8": PAGE_KEY,
+    "10": {"label": "Clear chat", "icon": "trash", "color": "#8b2e2e",
+           "action": {"type": "tw_clear"}},
+    "11": {"widget": "clock", "color": "#1c2430"},
+    "15": {"label": "Streamlabs", "icon": "camera_video", "color": "#0f8a6f",
+           "action": {"type": "launch_admin",
+                      "target": r"%PROGRAMFILES%\Streamlabs OBS\Streamlabs OBS.exe"}},
+}
+
+PAGES = [PAGE1, PAGE2, PAGE3, PAGE4, PAGE_STREAM]
 
 # Settings people can change from the settings app (and their starting values).
 DEFAULT_SETTINGS = {
@@ -134,4 +156,7 @@ DEFAULT_SETTINGS = {
     "saver_brightness": 35,   # 10..100
     "saver_file": "",         # your own picture/GIF for the screen saver ("" = none)
     "sounds": True,           # little sound effects in the games
+    "twitch_channel": "",     # Twitch channel whose chat the "Chat view" key shows
+    "twitch_client_id": "",   # Client ID of your own app on dev.twitch.tv (live info, mod keys)
+    "streamlabs_token": "",   # Streamlabs Remote Control token (only if Streamlabs runs as admin)
 }

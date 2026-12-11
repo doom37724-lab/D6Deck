@@ -19,3 +19,5 @@ dist/
 backup-before-redesign/
 __pycache__/
 *.pyc
+twitch_token.json
+twitch_token.json.tmp

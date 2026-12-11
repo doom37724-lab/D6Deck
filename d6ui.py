@@ -62,6 +62,11 @@ ACTIONS = [
     ("previous_song", "Spotify: previous song"),
     ("spotify_like", "Spotify: like the current song"),
     ("obsidian", "Obsidian: notes"),
+    ("chat_view", "Stream: show Twitch chat on all keys"),
+    ("sl_mute", "Streamlabs: mute / unmute a source"),
+    ("tw_slow", "Twitch: slow mode on / off"),
+    ("tw_emote", "Twitch: emote-only chat on / off"),
+    ("tw_clear", "Twitch: clear chat"),
     ("page", "Go to another page"),
     ("brightness", "Deck brightness up / down"),
     ("sleep", "Screen off (shows the screen saver)"),
@@ -79,7 +84,10 @@ ACTIONS = [
 NEW_ACTION = {"launch": {"target": ""}, "url": {"target": "https://"}, "launch_admin": {"target": ""},
               "hotkey": {"target": ""}, "text": {"target": ""}, "command": {"target": ""},
               "volume": {"delta": 4}, "brightness": {"delta": 10}, "page": {"to": "next"},
-              "obsidian": {"do": "open"}}
+              "obsidian": {"do": "open"}, "sl_mute": {"source": "Mic"}, "tw_slow": {"seconds": 30}}
+# Live keys that only make sense with their own action: picking one sets it up.
+WIDGET_ACTIONS = {"sl_mute": {"type": "sl_mute", "source": "Mic"},
+                  "tw_slow": {"type": "tw_slow", "seconds": 30}, "tw_emote": {"type": "tw_emote"}}
 # What an Obsidian key can do (the same list as d6deck.OBSIDIAN_DO).
 OBSIDIAN_DO = [("open", "Open the vault"), ("daily", "Open today's daily note"),
                ("new", "Make a new note"), ("search", "Search the vault"),
@@ -157,6 +165,10 @@ def clean_action(action):
                 a["repeat"] = whole_number(a["repeat"], 1, 50, "How many times to press")
     elif kind in ("game", "toy"):
         a["name"] = str(a.get("name", ""))
+    elif kind == "sl_mute":
+        a["source"] = str(a.get("source", "")).strip()[:80]
+    elif kind == "tw_slow":
+        a["seconds"] = whole_number(a.get("seconds", 30), 3, 120, "The slow mode wait")
     elif kind == "obsidian":
         a["do"] = a.get("do") if a.get("do") in dict(OBSIDIAN_DO) else "open"
         a["vault"] = str(a.get("vault", "")).strip()
@@ -227,6 +239,17 @@ def clean_settings(settings, defaults, saver_styles, base):
         s["saver_style"] = defaults.get("saver_style", "auto")
     if not s.get("saver_file") or inside(base, s["saver_file"]) is None:
         s["saver_file"] = ""
+    channel = str(s.get("twitch_channel", "") or "").strip().lstrip("#").lower()
+    if "twitch.tv/" in channel:  # a whole link was pasted: keep just the name
+        channel = channel.split("twitch.tv/", 1)[1].split("/")[0].split("?")[0]
+    if channel and not re.fullmatch(r"[a-z0-9_]{2,25}", channel):
+        raise Problem(f'"{channel}" is not a Twitch channel name. Use the name from twitch.tv/yourname.')
+    s["twitch_channel"] = channel
+    cid = str(s.get("twitch_client_id", "") or "").strip()
+    if cid and not re.fullmatch(r"[A-Za-z0-9]{10,64}", cid):
+        raise Problem("That Twitch Client ID doesn't look right. Copy it again from dev.twitch.tv.")
+    s["twitch_client_id"] = cid
+    s["streamlabs_token"] = str(s.get("streamlabs_token", "") or "").strip()[:200]
     return s
 
 
@@ -838,6 +861,7 @@ class Window:
         self.body.pack(fill="both", expand=True)
         self._build_keys_view()
         self._build_settings_view()
+        self._twitch_status()
 
     def _build_keys_view(self):
         v = self.keys_view = tk.Frame(self.body, bg=BG)
@@ -978,6 +1002,50 @@ class Window:
                  text="Saved inside the D6 itself, so it shows even when D6Deck isn't running. "
                       "Still pictures only (PNG, JPG or BMP), no GIFs. Wide pictures work best.").pack(
             fill="x", pady=(8, 0))
+
+        streaming = card(3, 0, 2)
+        heading(streaming, "Streaming", "For the Stream page.")
+        sg = tk.Frame(streaming, bg=PANEL)
+        sg.pack(fill="x", pady=(12, 0))
+        sg.columnconfigure(0, weight=1, uniform="tw")
+        sg.columnconfigure(1, weight=1, uniform="tw")
+        left = tk.Frame(sg, bg=PANEL)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 20))
+        self._label(left, "Your Twitch channel name (for the chat view)")
+        frame, _e, self.s_channel = self._entry(
+            left, self.work["settings"].get("twitch_channel", ""),
+            lambda v: self._set_text_setting("twitch_channel", v))
+        frame.pack(fill="x")
+        tk.Label(left, bg=PANEL, fg=MUTED, font=FONT["small"], justify="left", anchor="w", wraplength=380,
+                 text="The name in twitch.tv/yourname. Reading chat needs no sign-in.").pack(fill="x", pady=(6, 0))
+        self._label(left, "Streamlabs Remote Control token (for the mute keys)", top=14)
+        frame, ent, self.s_sl_token = self._entry(
+            left, self.work["settings"].get("streamlabs_token", ""),
+            lambda v: self._set_text_setting("streamlabs_token", v))
+        ent.configure(show="•")
+        frame.pack(fill="x")
+        tk.Label(left, bg=PANEL, fg=MUTED, font=FONT["small"], justify="left", anchor="w", wraplength=380,
+                 text="Needed because Streamlabs runs as administrator. In Streamlabs: Settings › Remote "
+                      "Control › turn it on › click the QR code › Show details › copy the token here. "
+                      "It stays on this PC.").pack(fill="x", pady=(6, 0))
+        right = tk.Frame(sg, bg=PANEL)
+        right.grid(row=0, column=1, sticky="nsew")
+        self._label(right, "Twitch Client ID (for live info and mod keys)")
+        frame, _e, self.s_client = self._entry(
+            right, self.work["settings"].get("twitch_client_id", ""),
+            lambda v: self._set_text_setting("twitch_client_id", v))
+        frame.pack(fill="x")
+        row = tk.Frame(right, bg=PANEL)
+        row.pack(fill="x", pady=(10, 0))
+        self.s_tw_btn = Btn(row, "Connect Twitch", self.connect_twitch, kind="primary")
+        self.s_tw_btn.pack(side="left")
+        self.s_tw_status = tk.Label(row, bg=PANEL, fg=MUTED, font=FONT["small"], anchor="w", text="")
+        self.s_tw_status.pack(side="left", padx=(12, 0))
+        tk.Label(right, bg=PANEL, fg=MUTED, font=FONT["small"], justify="left", anchor="w", wraplength=380,
+                 text="One-time setup: on dev.twitch.tv/console click Register Your Application, name it "
+                      "anything, OAuth Redirect URL http://localhost:3000, category Application Integration, "
+                      "client type Public. Copy its Client ID here, then press Connect Twitch "
+                      "(Twitch needs two-factor sign-in turned on for this).").pack(fill="x", pady=(8, 0))
 
     def _theme_columns(self, width):
         cols = max(1, min(len(self.theme_cards), width // 270))
@@ -1908,6 +1976,9 @@ class Window:
                 key["widget"] = name
                 if name != "clock":
                     key.pop("hour24", None)
+                want = WIDGET_ACTIONS.get(name)
+                if want and (key.get("action") or {}).get("type") != want["type"]:
+                    key["action"] = copy.deepcopy(want)
             self.set_key("", change)
             self.render_editor()
         for i, (name, w) in enumerate(items):
@@ -2078,6 +2149,25 @@ class Window:
                             "without opening Obsidian.")
         elif t in ("previous_song", "spotify_like"):
             self._hint(box, "Works with the Spotify app on this PC.")
+        elif t == "sl_mute":
+            text_field("Streamlabs source name", "source", tag="sl")
+            names = getattr(self, "sl_names", None)
+            if names:
+                self._field(box, "Or pick one of your Streamlabs sources")
+                self._combo(box, names, -1, lambda i: (self.set_act("", "source", names[i]),
+                                                        self.render_editor())).pack(fill="x")
+            self._hint(box, "Part of the name is enough: “Mic” finds “Microphone (fifine Microphone)”. "
+                            "Streamlabs Desktop must be open (as administrator it also needs the Remote "
+                            "Control token in Settings › Streaming). Goes well with the “Streamlabs mute” live key.")
+        elif t == "tw_slow":
+            text_field("Seconds between messages (3 to 120)", "seconds", tag="tws")
+            self._hint(box, "Needs Twitch connected in Settings › Streaming.")
+        elif t in ("tw_emote", "tw_clear"):
+            self._hint(box, ("The deck asks for a second press, so you can't clear chat by accident. "
+                             if t == "tw_clear" else "") + "Needs Twitch connected in Settings › Streaming.")
+        elif t == "chat_view":
+            self._hint(box, "Your Twitch chat fills all 15 keys like one big screen. Press any key to go "
+                            "back. Set your channel in Settings › Streaming.")
         elif t == "sleep":
             self._hint(box, "Turns the key screens off. Press any key to wake the deck up again.")
         elif t == "quit":
@@ -2216,12 +2306,67 @@ class Window:
         show()
 
     # ------------------------------------------------------------- settings view
+    def _set_text_setting(self, name, value):
+        if self.work["settings"].get(name, "") != value:
+            self.set_setting(name, name, value)
+
+    def _twitch_status(self):
+        host_call = getattr(self.host, "twitch_account", None)
+        if host_call is None or not hasattr(self, "s_tw_status"):
+            return
+
+        def done(login):
+            self.s_tw_status.configure(text=f"Connected as {login}" if login else "Not connected",
+                                       fg=GOOD if login else MUTED)
+            self.s_tw_btn.configure(text="Connect again" if login else "Connect Twitch")
+        self.errand(host_call, done)
+        sources = getattr(self.host, "streamlabs_sources", None)
+        if sources is not None:
+            self.errand(sources, lambda names: setattr(self, "sl_names", names or None))
+
+    def connect_twitch(self):
+        cid = (self.work["settings"].get("twitch_client_id") or "").strip()
+        if not cid:
+            return self.toast("Paste your Twitch Client ID first (see the steps under it).", "bad")
+        if not hasattr(self.host, "twitch_connect_start"):
+            return self.toast("Connecting Twitch only works in the real app.", "bad")
+
+        def started(info):
+            import webbrowser
+            code = info.get("user_code", "")
+            self.s_tw_status.configure(text=f"In your browser, approve code {code}", fg=TEXT)
+            webbrowser.open(info.get("verification_uri") or "https://www.twitch.tv/activate")
+            self.toast(f"Twitch opened in your browser. Check the code says {code}, then click Authorize.")
+            def wait():
+                try:
+                    return self.host.twitch_connect_finish(cid, info)
+                except RuntimeError as e:
+                    raise Problem(str(e))
+            self.errand(wait, finished)
+
+        def finished(login):
+            self.toast(f"Twitch connected as {login}. Your Twitch keys work now.", "good")
+            self._twitch_status()
+
+        def work():
+            try:
+                return self.host.twitch_connect_start(cid)
+            except RuntimeError as e:
+                raise Problem(str(e))
+        self.s_tw_status.configure(text="Asking Twitch…", fg=MUTED)
+        self.errand(work, started)
+
     def set_setting(self, tag, name, value):
         self.edit(tag, lambda: self.work["settings"].__setitem__(name, value))
 
     def sync_settings(self):
         """Put the current settings into the controls (without rebuilding them)."""
         s = self.work["settings"]
+        for var, name in ((getattr(self, "s_channel", None), "twitch_channel"),
+                          (getattr(self, "s_client", None), "twitch_client_id"),
+                          (getattr(self, "s_sl_token", None), "streamlabs_token")):
+            if var is not None and var.get() != s.get(name, ""):
+                var.set(s.get(name, ""))
         self.s_bright.set(s["brightness"])
         self.s_bright_out.configure(text=f"{s['brightness']}%")
         self.s_saver_bright.set(s["saver_brightness"])

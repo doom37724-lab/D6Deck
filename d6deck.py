@@ -61,6 +61,7 @@ except ImportError as e:
              "Install with:  pip install hidapi pillow pynput")
 import d6fun as fun
 import d6layout
+import d6stream as stream
 
 VID, PID = 0x3142, 0x0007
 PKT = 512
@@ -104,6 +105,11 @@ DEFAULT_CONFIG = {
     # Send the D6 a small "still here" message every 10 seconds, like other apps for this
     # family of decks do. Set to false if it ever causes trouble.
     "keep_alive": True,
+    # Stream page: your Twitch channel (for the chat view) and your own Twitch app's Client ID
+    # (for live info and mod keys). Both are set in the settings window.
+    "twitch": {"channel": "", "client_id": ""},
+    # Streamlabs Desktop's Remote Control token: only needed when Streamlabs runs as administrator.
+    "streamlabs": {"token": ""},
 }
 
 
@@ -128,6 +134,7 @@ def log(msg):
 
 
 look.log = log
+stream.log = log
 
 
 # ----------------------------------------------------------------- config
@@ -771,6 +778,42 @@ class Live:
     def close(self):
         if self.media is not None:
             self.media.stop_flag = True
+        for part in (self._sl, self._tw, self._chat):
+            if part is not None:
+                part.stop_flag = True
+
+    # Stream page helpers: each starts its helper thread the first time it is needed.
+    _sl = _tw = _chat = None
+    sl_token = ""  # set from config.json by the Session
+
+    def streamlabs(self):
+        if self._sl is None or self._sl.token != self.sl_token:
+            if self._sl is not None:
+                self._sl.stop_flag = True
+            self._sl = stream.Streamlabs(self.sl_token)
+            self._sl.start()
+        return self._sl
+
+    def twitch(self):
+        if self._tw is None:
+            self._tw = stream.Twitch()
+            self._tw.start()
+        return self._tw
+
+    def chat(self, channel):
+        channel = str(channel or "").strip().lstrip("#").lower()
+        if self._chat is None or self._chat.channel != channel:
+            if self._chat is not None:
+                self._chat.stop_flag = True
+            self._chat = stream.Chat(channel)
+            self._chat.start()
+        return self._chat
+
+    def sl_source(self, name):
+        return self.streamlabs().source(name)
+
+    def twitch_info(self):
+        return self.twitch().get()
 
     def spotify(self):
         snap = self.media.get() if self.media is not None else None
@@ -1411,6 +1454,14 @@ def run_action(a, live):
     elif t == "mute":
         if not live.vol.toggle_mute():
             do_action({"type": "hotkey", "target": "media_volume_mute"})
+    elif t == "sl_mute":
+        live.streamlabs().toggle_mute(a.get("source", ""))
+    elif t == "tw_slow":
+        live.twitch().toggle_slow(a.get("seconds", 30))
+    elif t == "tw_emote":
+        live.twitch().toggle_emote()
+    elif t == "tw_clear":
+        live.twitch().clear_chat()
     else:
         do_action(a)
 
@@ -1507,7 +1558,7 @@ def change_brightness(deck, cfg, delta):
 
 # ----------------------------------------------------------------- run loop
 QUIT_CONFIRM_SECONDS = 3
-CONFIRM_TYPES = {"quit", "game_mode"}  # keys that need a second press
+CONFIRM_TYPES = {"quit", "game_mode", "tw_clear"}  # keys that need a second press
 CROSSFADE_WIDGETS = {"spotify_cover", "spotify_title", "clock"}  # fade smoothly when they change
 
 
@@ -1540,6 +1591,7 @@ class Session:
         self.screen_off_dark = False  # True while the keys are dark because the PC's screen is off
         self.last_keep_alive = 0.0
         self.tick_error = None  # the last drawing problem logged (so it isn't logged 10x a second)
+        live.sl_token = str((cfg.get("streamlabs") or {}).get("token", "") or "")
         if getattr(live, "actions", None) is None:  # one helper for the whole run
             live.actions = ActionWorker(live)
         self.actions = live.actions
@@ -1756,6 +1808,23 @@ class Session:
         self.light_up()
         log("Screens on")
 
+    def show_chat(self):
+        """The "Chat view" key: Twitch chat across all 15 keys, like one big screen.
+        Any key press goes back to the buttons (the same way as the screen saver)."""
+        channel = (self.cfg.get("twitch") or {}).get("channel") or ""
+        if not channel:  # not set: use the signed-in Twitch account's own channel
+            channel = self.live.twitch().login() or ""
+        self.sleeping = True
+        self.anims.clear()
+        time.sleep(0.08)  # let the press animation show for a moment
+        wall = stream.ChatWall(self.screen, self.live.chat(channel))
+        self.deck.brightness(0)
+        wall.start()
+        self.saver = wall
+        fade(self.deck, 0, wall.brightness(), 0.25, 5)
+        drain(self.deck, 0.3)  # so this press itself can't go straight back
+        log(f"Chat view on (#{channel or '?'})")
+
     # ------------------------------------------------------------- games
     def start_game(self, name):
         try:
@@ -1790,6 +1859,7 @@ class Session:
         new["stopwatch"] = self.cfg["stopwatch"]
         self.cfg.clear()
         self.cfg.update(new)
+        self.live.sl_token = str((new.get("streamlabs") or {}).get("token", "") or "")
         log("Settings changed - reloaded")
         if self.sleeping or self.game is not None:
             return  # they show up when the buttons come back
@@ -1821,7 +1891,10 @@ class Session:
                 if t == "quit":
                     log("Quit pressed on the deck")
                     return "quit"
-                self.run_game_mode(pos, k, a)
+                if t == "game_mode":
+                    self.run_game_mode(pos, k, a)
+                else:
+                    self.do(pos, k, a)
                 return None
             self.armed_pos, self.armed_until = pos, time.monotonic() + QUIT_CONFIRM_SECONDS
             self.flash(pos, self.relabeled(k, "Press again", "#d1242f"), QUIT_CONFIRM_SECONDS)
@@ -1858,6 +1931,8 @@ class Session:
             self.start_game(a.get("name", ""))
         elif t == "toy":
             self.play_toy(pos, a.get("name", ""))
+        elif t == "chat_view":
+            self.show_chat()
         else:
             self.do(pos, k, a)
         return None
@@ -1922,7 +1997,7 @@ class Session:
             return  # the page changed meanwhile: nothing to show it on
         if not ok:  # e.g. you said No to the admin prompt
             self.flash(pos, self.relabeled(k, "Failed", "#555555"), 1.5)
-        elif t == "spotify_like" or (t == "obsidian" and a.get("do") == "clip"):
+        elif t in ("spotify_like", "tw_clear") or (t == "obsidian" and a.get("do") == "clip"):
             self.flash(pos, self.relabeled(k, "Done!"), 1.5)
         elif t == "previous_song":  # a "previous" icon over the cover
             self.flash(pos, look.icon_over(self.normal.get(pos) or self.picture(pos), "prev",
@@ -2437,7 +2512,10 @@ class Host:
                 "saver_style": sv.get("style", "auto"),
                 "saver_brightness": int(sv.get("brightness", 35)),
                 "saver_file": sv.get("file") or own_saver_file(),
-                "sounds": bool(cfg.get("sounds", True))}
+                "sounds": bool(cfg.get("sounds", True)),
+                "twitch_channel": str((cfg.get("twitch") or {}).get("channel", "")),
+                "twitch_client_id": str((cfg.get("twitch") or {}).get("client_id", "")),
+                "streamlabs_token": str((cfg.get("streamlabs") or {}).get("token", ""))}
 
     def load(self):
         cfg = load_config()
@@ -2452,6 +2530,11 @@ class Host:
                               "enabled": bool(s["saver_enabled"]),
                               "brightness": max(MIN_BRIGHTNESS, min(100, int(s["saver_brightness"])))}
         raw["sounds"] = bool(s["sounds"])
+        raw["twitch"] = {**(raw.get("twitch") or {}),
+                         "channel": str(s.get("twitch_channel", "")).strip().lstrip("#").lower(),
+                         "client_id": str(s.get("twitch_client_id", "")).strip()}
+        raw["streamlabs"] = {**(raw.get("streamlabs") or {}),
+                             "token": str(s.get("streamlabs_token", "")).strip()}
         write_json(CONFIG_PATH, raw)
         state = read_json(STATE_PATH, {}) or {}
         state.update(brightness=max(MIN_BRIGHTNESS, min(100, int(s["brightness"]))),
@@ -2476,6 +2559,36 @@ class Host:
 
     def running(self):
         return is_running()
+
+    # Stream page (the settings window's "Streaming" card and key editor)
+    def twitch_account(self):
+        """The connected Twitch login name, or None."""
+        t = stream.load_token()
+        return t.get("login") if t and t.get("user_id") else None
+
+    def twitch_connect_start(self, client_id):
+        return stream.login_start(client_id)
+
+    def twitch_connect_finish(self, client_id, start):
+        login = stream.login_finish(str(client_id).strip(), start)
+        if is_running():
+            RELOAD_PATH.write_text("reload")
+        return login
+
+    def twitch_disconnect(self):
+        stream.logout()
+
+    def streamlabs_sources(self):
+        """Names of the audio sources in Streamlabs Desktop ([] if it isn't open)."""
+        sl = stream.Streamlabs((load_config().get("streamlabs") or {}).get("token", ""))
+        try:
+            sl.refresh()
+            return [x["name"] for x in sl.sources or []]
+        except Exception:
+            return []
+        finally:
+            if sl.conn is not None:
+                sl.conn.close()
 
     def control(self, what):
         was_running = is_running()

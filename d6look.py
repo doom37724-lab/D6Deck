@@ -17,6 +17,7 @@ import colorsys
 import hashlib
 import io
 import math
+import re
 import sys
 import time
 from datetime import datetime
@@ -1182,6 +1183,11 @@ WIDGETS = {
     "stopwatch": {"label": "Stopwatch", "desc": "A stopwatch"},
     "theme": {"label": "Theme", "desc": "Name of the current look"},
     "saver": {"label": "Screen saver", "desc": "Name of the current screen saver"},
+    "sl_mute": {"label": "Streamlabs mute", "desc": "Mutes a Streamlabs source and shows if it is muted"},
+    "tw_viewers": {"label": "Twitch viewers", "desc": "LIVE or offline, and how many are watching"},
+    "tw_followers": {"label": "Twitch followers", "desc": "Follower count and your newest follower"},
+    "tw_slow": {"label": "Twitch slow mode", "desc": "Turns slow mode on / off and shows which"},
+    "tw_emote": {"label": "Twitch emote-only", "desc": "Turns emote-only chat on / off and shows which"},
 }
 
 APP_START = time.monotonic()
@@ -1423,12 +1429,103 @@ def _w_saver(k, cfg, live):
     return c.done()
 
 
+def _sl_source_name(k):
+    return str((k.get("action") or {}).get("source") or k.get("source") or "Mic")
+
+
+def _short(name, n=12):
+    name = re.sub(r"\s*\(.*?\)\s*", " ", name).strip() or name  # "Microphone (fifine...)" -> "Microphone"
+    return name if len(name) <= n else name[:n - 1] + "…"
+
+
+def _w_sl_mute(k, cfg, live):
+    name = _sl_source_name(k)
+    found, muted = live.sl_source(name) if hasattr(live, "sl_source") else (True, False)
+    mic = any(w in name.lower() for w in ("mic", "aux", "voice"))
+    if not found:
+        c = Canvas(cfg, k.get("color", "#3a3f4b"))
+        c.icon("mic_off" if mic else "speaker_muted", 0.34, 0.5, 0.40, color=c.ink.sub, glow=False)
+        c.caption(_short(k.get("label") or name), 0.75, fill=c.ink.sub, size=0.14)
+        c.caption("not found", 0.89, fill=c.ink.sub, size=0.12)
+        return c.done(0.8)
+    if muted:
+        c = Canvas(cfg, "#5a1e24")
+        c.icon("mic_off" if mic else "speaker_muted", 0.36, 0.5, 0.40, color=RED, glow=False)
+        c.caption(_short(k.get("label") or name), 0.75, fill=c.ink.label, size=0.14)
+        c.caption("MUTED", 0.89, fill=RED, size=0.14)
+        return c.done()
+    c = Canvas(cfg, k.get("color", "#14532d"))
+    c.icon("mic" if mic else "speaker", 0.36, 0.5, 0.40, color=GREEN if c.theme != "mono" else None)
+    c.caption(_short(k.get("label") or name), 0.75, fill=c.ink.label, size=0.14)
+    c.caption("ON AIR" if mic else "ON", 0.89, fill=GREEN if c.theme != "mono" else c.ink.sub, size=0.13)
+    return c.done()
+
+
+def _tw(live):
+    return live.twitch_info() if hasattr(live, "twitch_info") else None
+
+
+def _count(n):
+    n = int(n or 0)
+    return f"{n / 1000:.1f}k".replace(".0k", "k") if n >= 10000 else str(n)
+
+
+def _w_tw_viewers(k, cfg, live):
+    info = _tw(live)
+    c = Canvas(cfg, k.get("color", "#3b1f6b"))
+    if info is None:
+        c.icon("eye", 0.34, 0.5, 0.42, color=c.ink.sub, glow=False)
+        c.caption("Twitch", 0.82, fill=c.ink.sub, size=0.15)
+        return c.done(0.85)
+    if not info["live"]:
+        c.icon("eye", 0.30, 0.5, 0.36, color=c.ink.sub, glow=False)
+        c.caption("OFFLINE", 0.78, fill=c.ink.sub, size=0.15)
+        return c.done()
+    c.caption("LIVE", 0.20, fill=RED, size=0.15)
+    c.number(_count(info["viewers"]), 0.52, 0.34)
+    c.caption("watching", 0.82, fill=c.ink.sub, size=0.13)
+    return c.done()
+
+
+def _w_tw_followers(k, cfg, live):
+    info = _tw(live)
+    c = Canvas(cfg, k.get("color", "#6b1f4b"))
+    if info is None:
+        c.icon("heart", 0.34, 0.5, 0.42, color=c.ink.sub, glow=False)
+        c.caption("Followers", 0.82, fill=c.ink.sub, size=0.14)
+        return c.done(0.85)
+    c.icon("heart", 0.20, 0.5, 0.20, color=RED if c.theme != "mono" else None, glow=False)
+    c.number(_count(info["followers"]), 0.48, 0.28)
+    c.caption(_short(info.get("latest_follower") or "followers", 11), 0.80, fill=c.ink.sub, size=0.13)
+    return c.done()
+
+
+def _w_tw_mode(k, cfg, live):
+    which = k.get("widget")
+    info = _tw(live)
+    name = "Slow mode" if which == "tw_slow" else "Emote only"
+    icon = "speed" if which == "tw_slow" else "smile"
+    on = bool(info and info.get("slow" if which == "tw_slow" else "emote"))
+    c = Canvas(cfg, ("#7a4a00" if which == "tw_slow" else "#1f4b6b") if on else k.get("color", "#2a2f3a"))
+    c.icon(icon, 0.36, 0.5, 0.40, color=(AMBER if on else c.ink.sub) if c.theme != "mono" else None, glow=on)
+    c.caption(name, 0.75, fill=c.ink.label, size=0.14)
+    if info is None:
+        state = "--"
+    elif which == "tw_slow" and on and info.get("slow_wait"):
+        state = f"ON {info['slow_wait']}s"
+    else:
+        state = "ON" if on else "OFF"
+    c.caption(state, 0.89, fill=AMBER if on and c.theme != "mono" else c.ink.sub, size=0.13)
+    return c.done()
+
+
 _WIDGET_DRAW = {
     "clock": _w_clock, "brightness": _w_brightness, "status": _w_status, "volume": _w_volume,
     "spotify_cover": _w_spotify_cover, "spotify_title": _w_spotify_title,
     "spotify_time": _w_spotify_time, "play_pause": _w_play_pause, "page": _w_page,
     "cpu": _w_meter, "ram": _w_meter, "stopwatch": _w_stopwatch, "theme": _w_theme,
-    "saver": _w_saver,
+    "saver": _w_saver, "sl_mute": _w_sl_mute, "tw_viewers": _w_tw_viewers,
+    "tw_followers": _w_tw_followers, "tw_slow": _w_tw_mode, "tw_emote": _w_tw_mode,
 }
 
 
@@ -1457,6 +1554,17 @@ def signature(k, cfg, live):
         return cfg.get("theme")
     if w == "saver":
         return (cfg.get("screensaver") or {}).get("style")
+    if w == "sl_mute":
+        return live.sl_source(_sl_source_name(k)) if hasattr(live, "sl_source") else None
+    if w in ("tw_viewers", "tw_followers", "tw_slow", "tw_emote"):
+        info = _tw(live)
+        if info is None:
+            return None
+        if w == "tw_viewers":
+            return info["live"], info["viewers"]
+        if w == "tw_followers":
+            return info["followers"], info.get("latest_follower")
+        return info.get("slow"), info.get("slow_wait"), info.get("emote")
     if w in ("spotify_cover", "spotify_title", "spotify_time", "play_pause"):
         v = live.spotify()
         if v is None:
@@ -1632,3 +1740,10 @@ class DemoLive:
 
     def ram(self):
         return self._ram
+
+    def sl_source(self, name):
+        return (True, False)
+
+    def twitch_info(self):
+        return {"live": True, "viewers": 37, "followers": 1284, "latest_follower": "NightOwl",
+                "slow": False, "slow_wait": None, "emote": False}

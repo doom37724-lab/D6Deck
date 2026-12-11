@@ -3,6 +3,22 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
+## Next version (not on GitHub yet)
+
+### Added
+- **Stream page** (a new page 5) for streaming on Twitch with Streamlabs Desktop:
+  - **Chat view:** your Twitch chat fills all 15 keys like one big screen, newest at the
+    bottom, in each chatter's colour. Deleted messages and cleared chat disappear. Any key
+    goes back. Reading chat needs only your channel name, no sign-in.
+  - **Streamlabs mute keys:** mute or unmute a Streamlabs source (mic, PC audio...), with the
+    key showing ON AIR or MUTED. Works with Streamlabs run as administrator through its
+    Remote Control token, or with no setup when it isn't.
+  - **Twitch keys:** LIVE / offline and viewer count, follower count and newest follower,
+    slow mode and emote-only on/off, and clear chat (press twice). These need a free Twitch
+    app Client ID and one "Connect Twitch" in Settings.
+- **Streaming card** in the settings window for the channel name, Streamlabs token and
+  Twitch connection, plus the new keys and actions in the key editor.
+
 ## 1.3.0 – 11 December 2026
 
 ### Added
