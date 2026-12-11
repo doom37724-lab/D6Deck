@@ -23,6 +23,10 @@ does, then press **Save to deck**.
   Whack-a-mole, Simon, Lights Out, Reaction test, Memory, Dice, Coin flip, 8-Ball, Party mode.
 - **Page 4 – Notes & gaming:** Obsidian keys (open vault, today's note, new note, search, Inbox,
   Clip It) and **Game Mode**: press twice to close memory-hungry apps before you play.
+- **Page 5 – Stream (Twitch + Streamlabs Desktop):** **Chat view** puts your Twitch chat across
+  all 15 keys like one big screen; Streamlabs mute keys show ON AIR / MUTED; Twitch keys show
+  LIVE and viewers, followers and your newest follower, and turn slow mode and emote-only on
+  and off or clear chat. Set it up in **Settings › Streaming** (the steps are written there).
 - **Doesn't freeze when the PC turns off:** the D6 is put to sleep on shutdown and sleep.
 - **Picture for when the PC is off:** save your own still picture inside the D6 itself.
 - **Smooth animations** on every press and page change.
@@ -93,13 +97,15 @@ See [CHANGELOG.md](CHANGELOG.md) for everything added, fixed and removed in each
 | `d6look.py` | How keys look: themes, icons, live keys |
 | `d6fun.py` | Screen savers, games and toys |
 | `d6ui.py` | The settings window |
+| `d6stream.py` | Stream page: Streamlabs, Twitch info and the chat view |
 | `d6layout.py` | The default buttons for new installs |
 | `install.bat` | One-click setup when running from source |
 | `build_exe.bat` | Builds `D6Deck.exe` yourself |
 | `CHANGELOG.md` | What changed in each version |
 
 Your own setup (`buttons.json`, `config.json`, `state.json`, your screen saver picture) is created
-next to these files on first run and is never uploaded anywhere.
+next to these files on first run and is never uploaded anywhere. Your Streamlabs token and Twitch
+sign-in (`config.json`, `twitch_token.json`) stay on your PC too.
 
 ## Open source
 

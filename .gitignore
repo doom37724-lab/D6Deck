@@ -21,3 +21,7 @@ __pycache__/
 *.pyc
 twitch_token.json
 twitch_token.json.tmp
+# Backups and half-saved files (may hold your settings or tokens)
+buttons.before-*.json
+buttons.kept-*.json
+*.tmp

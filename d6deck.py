@@ -84,7 +84,7 @@ OFFSCREEN_DONE_PATH = BASE / "d6deck.offscreen.done"  # the answer: "ok" or "err
 OFFSCREEN_W, OFFSCREEN_H = 800, 480
 LOG_PATH = BASE / "d6deck.log"
 MUTEX_NAME = "Local\\d6deck_single_instance"
-VERSION = "1.3.0"  # also update CHANGELOG.md when this changes
+VERSION = "1.4.0"  # also update CHANGELOG.md when this changes
 
 DEFAULT_CONFIG = {
     "brightness": 70,
