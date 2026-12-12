@@ -801,8 +801,8 @@ class Live:
         return self._tw
 
     def chat(self, channel):
-        channel = str(channel or "").strip().lstrip("#").lower()
-        if self._chat is None or self._chat.channel != channel:
+        channel = str(channel or "").strip().lstrip("#")
+        if self._chat is None or self._chat.name != channel:
             if self._chat is not None:
                 self._chat.stop_flag = True
             self._chat = stream.Chat(channel)
@@ -2531,7 +2531,7 @@ class Host:
                               "brightness": max(MIN_BRIGHTNESS, min(100, int(s["saver_brightness"])))}
         raw["sounds"] = bool(s["sounds"])
         raw["twitch"] = {**(raw.get("twitch") or {}),
-                         "channel": str(s.get("twitch_channel", "")).strip().lstrip("#").lower(),
+                         "channel": str(s.get("twitch_channel", "")).strip().lstrip("#"),
                          "client_id": str(s.get("twitch_client_id", "")).strip()}
         raw["streamlabs"] = {**(raw.get("streamlabs") or {}),
                              "token": str(s.get("streamlabs_token", "")).strip()}

@@ -239,10 +239,11 @@ def clean_settings(settings, defaults, saver_styles, base):
         s["saver_style"] = defaults.get("saver_style", "auto")
     if not s.get("saver_file") or inside(base, s["saver_file"]) is None:
         s["saver_file"] = ""
-    channel = str(s.get("twitch_channel", "") or "").strip().lstrip("#").lower()
-    if "twitch.tv/" in channel:  # a whole link was pasted: keep just the name
-        channel = channel.split("twitch.tv/", 1)[1].split("/")[0].split("?")[0]
-    if channel and not re.fullmatch(r"[a-z0-9_]{2,25}", channel):
+    # Kept as typed; Twitch ignores capitals when joining chat.
+    channel = str(s.get("twitch_channel", "") or "").strip().lstrip("#")
+    if "twitch.tv/" in channel.lower():  # a whole link was pasted: keep just the name
+        channel = re.split(r"(?i)twitch\.tv/", channel, 1)[1].split("/")[0].split("?")[0]
+    if channel and not re.fullmatch(r"[A-Za-z0-9_]{2,25}", channel):
         raise Problem(f'"{channel}" is not a Twitch channel name. Use the name from twitch.tv/yourname.')
     s["twitch_channel"] = channel
     cid = str(s.get("twitch_client_id", "") or "").strip()

@@ -445,7 +445,8 @@ class Chat(threading.Thread):
 
     def __init__(self, channel):
         super().__init__(daemon=True, name="chat")
-        self.channel = str(channel or "").strip().lstrip("#").lower()
+        self.name = str(channel or "").strip().lstrip("#")   # as typed, for showing
+        self.channel = self.name.lower()                       # what Twitch's chat server wants
         self.lines = collections.deque(maxlen=40)  # {"id", "name", "color", "text", "user"}
         self.version = 0
         self.state = "connecting"   # connecting / connected / problem
@@ -511,7 +512,7 @@ class Chat(threading.Thread):
                             if self.state != "connected":
                                 self.state = "connected"
                                 self._changed()
-                                log(f"Reading Twitch chat of #{self.channel}")
+                                log(f"Reading Twitch chat of #{self.name}")
                         else:
                             self.handle(line)
                     pause = 2
@@ -624,7 +625,7 @@ class ChatWall:
         t0 = time.monotonic()
         lines, state = self.chat.snapshot()
         self.drawn = self.chat.version
-        tiles = look.slice_wall(draw_chat(self.cfg, lines, state, self.chat.channel), self.cfg, self.seen)
+        tiles = look.slice_wall(draw_chat(self.cfg, lines, state, self.chat.name), self.cfg, self.seen)
         if len(self.seen) > 600:
             self.seen.clear()
         for pos, jpeg in tiles.items():

@@ -3,6 +3,11 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
+## Next version (not on GitHub yet)
+
+### Fixed
+- The Twitch channel name keeps its capitals.
+
 ## 1.4.0 – 11 December 2026
 
 ### Added
