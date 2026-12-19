@@ -1048,6 +1048,42 @@ class Window:
                       "client type Public. Copy its Client ID here, then press Connect Twitch "
                       "(Twitch needs two-factor sign-in turned on for this).").pack(fill="x", pady=(8, 0))
 
+        if hasattr(self.host, "check_update"):
+            updates = card(4, 0, 2)
+            row = tk.Frame(updates, bg=PANEL)
+            row.pack(fill="x")
+            self.s_up_btn = Btn(row, "Check for updates", self.check_update)
+            self.s_up_btn.pack(side="right", padx=(16, 0))
+            self.s_up_get = Btn(row, "Open download page", self.host.open_update_page, kind="primary")
+            text = tk.Frame(row, bg=PANEL)
+            text.pack(side="left", fill="x", expand=True)
+            heading(text, "Updates", f"You have version {self.host.version}.")
+            self.s_up_status = tk.Label(text, bg=PANEL, fg=MUTED, font=FONT["small"], anchor="w",
+                                        justify="left", wraplength=520,
+                                        text="Looks on GitHub only when you press the button.")
+            self.s_up_status.pack(fill="x", pady=(4, 0))
+
+    def check_update(self):
+        if getattr(self, "_up_busy", False):
+            return
+        self._up_busy = True
+        self.s_up_get.pack_forget()
+        self.s_up_status.configure(text="Checking…", fg=MUTED)
+
+        def done(result):
+            self._up_busy = False
+            if result is None:
+                text, color = "Couldn't reach GitHub. Check your internet and try again.", BAD
+            elif result["newer"]:
+                what = "D6Deck.exe" if result["exe"] else "files (Source code zip)"
+                text, color = (f"Version {result['latest']} is out! Stop D6Deck, then put the new {what} in "
+                               "the same folder in place of the old. Your buttons and settings stay."), GOOD
+                self.s_up_get.pack(side="right", padx=(10, 0), before=self.s_up_btn)
+            else:
+                text, color = "You have the newest version.", GOOD
+            self.s_up_status.configure(text=text, fg=color)
+        self.errand(self.host.check_update, done)
+
     def _theme_columns(self, width):
         cols = max(1, min(len(self.theme_cards), width // 270))
         if getattr(self, "_theme_cols", None) == cols:

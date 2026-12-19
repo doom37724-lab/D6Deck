@@ -23,5 +23,6 @@ be published, and you'll be credited in the release notes unless you'd rather no
 
 ## Good to know
 
-D6Deck runs fully offline. It never sends your data anywhere, and it only talks to the
-D6 over USB. The `D6Deck.exe` on the Releases page is built from the code in this repository.
+D6Deck works offline and talks to the D6 over USB. It only goes online for two optional things:
+the Twitch keys, if you set them up, and the **Check for updates** button, which asks GitHub for the
+newest version number when you press it and sends nothing about you or your PC. The `D6Deck.exe` on the Releases page is built from the code in this repository.

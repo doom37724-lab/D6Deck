@@ -2,7 +2,8 @@
 
 **A free, open-source, offline app for the Fifine AmpliGame D6 stream deck (15 screen keys).**
 
-No account, no cloud, no internet needed. It runs quietly in the background on Windows and gives
+No account, no cloud, no internet needed (only the optional Twitch keys and the **Check for updates**
+button go online). It runs quietly in the background on Windows and gives
 your D6 animated keys, live info, three pages of buttons, a screen saver and even mini-games.
 Everything is set up in a simple desktop window: click a key, choose what it shows and what it
 does, then press **Save to deck**.
@@ -27,6 +28,8 @@ does, then press **Save to deck**.
   all 15 keys like one big screen; Streamlabs mute keys show ON AIR / MUTED; Twitch keys show
   LIVE and viewers, followers and your newest follower, and turn slow mode and emote-only on
   and off or clear chat. Set it up in **Settings › Streaming** (the steps are written there).
+- **Check for updates:** a button in **Settings › Updates** tells you if a newer version is on GitHub.
+  It only looks when you press it.
 - **Doesn't freeze when the PC turns off:** the D6 is put to sleep on shutdown and sleep.
 - **Picture for when the PC is off:** save your own still picture inside the D6 itself.
 - **Smooth animations** on every press and page change.

@@ -3,7 +3,8 @@
 d6deck - local, offline controller app for the Fifine AmpliGame D6
 (USB VID 0x3142 / PID 0x0007).
 
-No accounts, no internet, no cloud. Everything lives in this folder:
+No accounts, no cloud, no internet needed (only the optional Twitch keys and the
+"Check for updates" button go online). Everything lives in this folder:
   d6deck.py     the app itself (this file): the D6, live info, what keys do
   d6look.py     how the keys look (themes, icons, live keys)
   d6fun.py      screen savers, mini-games, toys
@@ -42,12 +43,14 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.request
 import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +88,8 @@ OFFSCREEN_W, OFFSCREEN_H = 800, 480
 LOG_PATH = BASE / "d6deck.log"
 MUTEX_NAME = "Local\\d6deck_single_instance"
 VERSION = "1.4.2"  # also update CHANGELOG.md when this changes
+RELEASES_PAGE = "https://github.com/doom37724-lab/D6Deck/releases/latest"
+LATEST_API = "https://api.github.com/repos/doom37724-lab/D6Deck/releases/latest"
 
 DEFAULT_CONFIG = {
     "brightness": 70,
@@ -2500,6 +2505,23 @@ def own_saver_file():
     return ""
 
 
+def version_tuple(text):
+    """"v1.10.2" -> (1, 10, 2), so 1.10 counts as newer than 1.9. None if it isn't a version."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.(\d+))?", str(text).strip())
+    return tuple(int(n or 0) for n in m.groups()) if m else None
+
+
+def latest_version():
+    """The newest version on GitHub, like "1.4.2". Only asks; sends nothing about this PC."""
+    req = urllib.request.Request(LATEST_API, headers={"User-Agent": "D6Deck",
+                                                      "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        tag = str(json.loads(r.read(1_000_000)).get("tag_name", ""))
+    if version_tuple(tag) is None:
+        raise ValueError(f"unexpected version {tag[:40]!r}")
+    return tag.strip().lstrip("v")
+
+
 class Host:
     """Everything the settings app (d6ui.py) is allowed to do. See SPEC notes in d6ui.py."""
     base = BASE
@@ -2559,6 +2581,22 @@ class Host:
 
     def running(self):
         return is_running()
+
+    # Updates (the settings window's "Updates" card)
+    version = VERSION
+
+    def check_update(self):
+        """{"latest": "1.5.0", "newer": True, "exe": True}, or None if GitHub can't be reached."""
+        try:
+            latest = latest_version()
+        except Exception as e:
+            log(f"Update check failed: {type(e).__name__}: {e}")
+            return None
+        return {"latest": latest, "newer": version_tuple(latest) > version_tuple(VERSION),
+                "exe": FROZEN}
+
+    def open_update_page(self):
+        webbrowser.open(RELEASES_PAGE)
 
     # Stream page (the settings window's "Streaming" card and key editor)
     def twitch_account(self):

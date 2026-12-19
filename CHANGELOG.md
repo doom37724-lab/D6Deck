@@ -3,6 +3,12 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
+## Next version (not on GitHub yet)
+
+### Added
+- **Check for updates:** a new button at the bottom of Settings tells you if a newer D6Deck is on
+  GitHub and opens the download page. It only looks when you press it.
+
 ## 1.4.2 – 19 December 2026
 
 ### Fixed
