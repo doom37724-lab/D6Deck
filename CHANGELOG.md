@@ -3,7 +3,7 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
-## Next version (not on GitHub yet)
+## 1.4.2 – 19 December 2026
 
 ### Fixed
 - **Chat view is readable on the real keys:** words no longer get cut by the gaps between keys,
