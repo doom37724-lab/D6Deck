@@ -547,61 +547,107 @@ def _name_color(m):
     return _NAME_COLORS[sum(map(ord, m.get("name", "?"))) % len(_NAME_COLORS)]
 
 
-def _wrap(text, fnt, width, first_offset):
-    """Split text into lines that fit; the first line starts after the name."""
-    words, lines, cur, room = text.split(), [], "", width - first_offset
-    for w in words:
-        trial = (cur + " " + w).strip()
-        if fnt.getlength(trial) <= room or not cur:
-            while fnt.getlength(trial) > room and len(trial) > 1 and not cur:  # one huge word
-                cut = len(trial)
-                while cut > 1 and fnt.getlength(trial[:cut]) > room:
-                    cut -= 1
-                lines.append(trial[:cut])
-                trial, room = trial[cut:], width
-            cur = trial
-        else:
-            lines.append(cur)
-            cur, room = w, width
-    if cur or not lines:
-        lines.append(cur)
-    return lines
+def _cut(text, fnt, width):
+    """How many characters of text fit in width (at least 1)."""
+    n = len(text)
+    while n > 1 and fnt.getlength(text[:n]) > width:
+        n -= 1
+    return n
+
+
+def _shrink(text, size, width, kind):
+    """The biggest font (up to 4 px smaller than size) that fits text in width, or None."""
+    for px in range(size, max(9, size - 4) - 1, -1):
+        fnt = look.font(px, kind)
+        if fnt.getlength(text) <= width:
+            return fnt
+    return None
+
+
+def _place(text, size, cols, width):
+    """Lay words out over a row of keys: [[(column, x, word, font)]], one list per line. A
+    word never crosses the gap between two keys: if it doesn't fit on this key, it goes on
+    the next one. A word a little too long for a key is drawn smaller, a huge one is split."""
+    fnt = look.font(size, "label_semi")
+    space = fnt.getlength(" ")
+    rows, col, x = [[]], 0, 0.0
+
+    def next_key():
+        nonlocal col, x
+        col, x = col + 1, 0.0
+        if col >= cols:
+            rows.append([])
+            col = 0
+
+    for word in text.split():
+        if x and x + fnt.getlength(word) > width:
+            next_key()
+        small = _shrink(word, size, width, "label_semi")
+        if small is not None:
+            rows[-1].append((col, x, word, small))
+            x += small.getlength(word) + space
+            continue
+        while fnt.getlength(word) > width:
+            n = _cut(word, fnt, width)
+            rows[-1].append((col, x, word[:n], fnt))
+            word = word[n:]
+            next_key()
+        rows[-1].append((col, x, word, fnt))
+        x += fnt.getlength(word) + space
+    return rows
+
+
+def _fit_name(name, size, width):
+    """A name made to fit on one key: a bit smaller first, then shortened with "..."."""
+    fnt = _shrink(name, size, width, "label")
+    if fnt is not None:
+        return name, fnt
+    fnt = look.font(max(9, size - 3), "label")
+    return name[:_cut(name, fnt, width - fnt.getlength("…"))] + "…", fnt
 
 
 def draw_chat(cfg, lines, state, channel):
-    """The whole 5x3 deck as one picture: newest chat at the bottom."""
+    """The whole 5x3 deck as one picture, newest chat at the bottom. Names go on the left
+    column of keys and messages on the other four. Text keeps clear of every key's edges:
+    the gaps would hide it, and the D6's picture padding smears whatever touches an edge."""
+    s = cfg["image"]["size"]
     W, H = look.wall_size(cfg)
+    cols, per_key = W // s, 4
     img = Image.new("RGB", (W, H), (12, 12, 18))
     d = ImageDraw.Draw(img)
-    # Exactly 4 lines per row of keys, so no line of text falls in the gap between keys.
-    gap = cfg["image"]["size"] / 4
+    gap = s / per_key            # 4 lines on each key, so no line falls in a gap either
     size = max(11, int(gap * 0.74))
-    fnt = look.font(size, "label_semi")
-    bold = look.font(size, "label")
-    pad = 5
+    margin = max(3, round(s * 0.05))
+    width = s - 2 * margin
+
+    def put(col, x, y, text, font, fill):
+        d.text((col * s + margin + x, y), text, font=font, fill=fill, anchor="lm")
+
     if not lines:
         msg = {"no channel": "Set your Twitch channel in D6Deck Settings",
-               "connecting": f"Connecting to #{channel} chat...",
+               "connecting": f"Connecting to {channel} chat...",
                "problem": "Can't reach Twitch chat - retrying",
-               }.get(state, f"#{channel} chat is quiet")
-        d.text((W / 2, H / 2), msg, font=fnt, fill=(170, 170, 185), anchor="mm")
+               }.get(state, f"{channel} chat is quiet")
+        for i, row in enumerate(_place(msg, size, cols, width)):
+            for col, x, word, fnt in row:
+                put(col, x, s + (i + 1.5) * gap, word, fnt, (170, 170, 185))
         return img
-    rows = []  # newest last: [(name or None, name colour, text)]
-    for m in lines[-20:]:
-        name = m["name"] + ":"
-        off = bold.getlength(name + " ")
-        wrapped = _wrap(m["text"], fnt, W - 2 * pad, off)
-        rows.append((name, _name_color(m), wrapped[0], off))
-        rows.extend((None, None, t, 0) for t in wrapped[1:])
-    slot = 0
-    for name, col, text, off in reversed(rows):
-        y = H - (slot + 0.5) * gap   # middle of this line's slot
-        if y < 0:
-            break
-        if name:
-            d.text((pad, y), name, font=bold, fill=col, anchor="lm")
-        d.text((pad + off, y), text, font=fnt, fill=(232, 232, 240), anchor="lm")
-        slot += 1
+
+    rows = []  # oldest first: (message, show its name?, words)
+    last = None
+    for m in lines:
+        for i, row in enumerate(_place(m["text"], size, cols - 1, width)):
+            rows.append((m, i == 0 and m["name"] != last, row))
+        last = m["name"]
+    rows = rows[-(H // s) * per_key:]
+    top = H - len(rows) * gap
+    for i, (m, named, row) in enumerate(rows):
+        y = top + (i + 0.5) * gap
+        if named or i == 0:      # several messages in a row: the name is only shown once
+            name, nf = _fit_name(m["name"], size, width)
+            put(0, 0, y, name, nf, _name_color(m))
+        for col, x, word, fnt in row:
+            put(col + 1, x, y, word, fnt, (232, 232, 240))
     return img
 
 
