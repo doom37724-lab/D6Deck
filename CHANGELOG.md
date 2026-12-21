@@ -3,7 +3,7 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
-## 1.6.0 – not released yet
+## 1.6.0 – 21 December 2026
 
 ### Added
 - **Timer key:** tap it to start a countdown (1 to 180 minutes, you choose), tap again to stop it.
