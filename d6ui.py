@@ -73,6 +73,7 @@ ACTIONS = [
     ("theme", "Switch to the next look"),
     ("saver", "Switch to the next screen saver"),
     ("stopwatch", "Start / pause / reset the stopwatch"),
+    ("timer", "Start / stop a countdown timer"),
     ("game", "Play a mini-game"),
     ("toy", "Roll a die, flip a coin, ask the 8-ball"),
     ("game_mode", "Game mode: close memory-hungry apps"),
@@ -84,10 +85,12 @@ ACTIONS = [
 NEW_ACTION = {"launch": {"target": ""}, "url": {"target": "https://"}, "launch_admin": {"target": ""},
               "hotkey": {"target": ""}, "text": {"target": ""}, "command": {"target": ""},
               "volume": {"delta": 4}, "brightness": {"delta": 10}, "page": {"to": "next"},
-              "obsidian": {"do": "open"}, "sl_mute": {"source": "Mic"}, "tw_slow": {"seconds": 30}}
+              "obsidian": {"do": "open"}, "sl_mute": {"source": "Mic"}, "tw_slow": {"seconds": 30},
+              "timer": {"minutes": 10}}
 # Live keys that only make sense with their own action: picking one sets it up.
 WIDGET_ACTIONS = {"sl_mute": {"type": "sl_mute", "source": "Mic"},
-                  "tw_slow": {"type": "tw_slow", "seconds": 30}, "tw_emote": {"type": "tw_emote"}}
+                  "tw_slow": {"type": "tw_slow", "seconds": 30}, "tw_emote": {"type": "tw_emote"},
+                  "timer": {"type": "timer", "minutes": 10}}
 # What an Obsidian key can do (the same list as d6deck.OBSIDIAN_DO).
 OBSIDIAN_DO = [("open", "Open the vault"), ("daily", "Open today's daily note"),
                ("new", "Make a new note"), ("search", "Search the vault"),
@@ -169,6 +172,8 @@ def clean_action(action):
         a["source"] = str(a.get("source", "")).strip()[:80]
     elif kind == "tw_slow":
         a["seconds"] = whole_number(a.get("seconds", 30), 3, 120, "The slow mode wait")
+    elif kind == "timer":
+        a["minutes"] = whole_number(a.get("minutes", 10), 1, 180, "The timer's minutes")
     elif kind == "obsidian":
         a["do"] = a.get("do") if a.get("do") in dict(OBSIDIAN_DO) else "open"
         a["vault"] = str(a.get("vault", "")).strip()
@@ -251,6 +256,8 @@ def clean_settings(settings, defaults, saver_styles, base):
         raise Problem("That Twitch Client ID doesn't look right. Copy it again from dev.twitch.tv.")
     s["twitch_client_id"] = cid
     s["streamlabs_token"] = str(s.get("streamlabs_token", "") or "").strip()[:200]
+    autos = s.get("auto_pages") if isinstance(s.get("auto_pages"), list) else []
+    s["auto_pages"] = [n.strip()[:120] if isinstance(n, str) else "" for n in autos[:MAX_PAGES]]
     return s
 
 
@@ -1542,6 +1549,10 @@ class Window:
 
         def change():
             del self.work["pages"][self.page]
+            autos = list(self.work["settings"].get("auto_pages") or [])
+            if self.page < len(autos):
+                del autos[self.page]
+                self.work["settings"]["auto_pages"] = autos
             self.page, self.sel = min(self.page, len(self.work["pages"]) - 1), None
         self.shown.clear()
         self.edit("", change)
@@ -1813,6 +1824,29 @@ class Window:
         tk.Label(pad, text="Click any key on the left to choose what it shows and what it does "
                            "when you press it.", font=FONT["body"], bg=PANEL, fg=MUTED,
                  wraplength=300, justify="center").pack(pady=(6, 0))
+        self._auto_page_parts(pad)
+
+    def _auto_page_parts(self, pad):
+        """"Open this page by itself": the app that brings this page up when it comes to the front."""
+        self._caption(pad, f"Open page {self.page + 1} by itself")
+        autos = self.work["settings"].get("auto_pages") or []
+
+        def typed(text):
+            page = self.page
+            now = list(self.work["settings"].get("auto_pages") or [])
+            now += [""] * (page + 1 - len(now))
+            if now[page] != text:
+                now[page] = text
+                self.set_setting(f"auto{page}", "auto_pages", now)
+        frame, _e, var = self._entry(pad, autos[self.page] if self.page < len(autos) else "", typed)
+        frame.pack(fill="x")
+        apps = self.host.open_apps() if hasattr(self.host, "open_apps") else []
+        if apps:
+            self._field(pad, "Or pick an app that is open now")
+            self._combo(pad, apps, -1, lambda i: var.set(apps[i])).pack(fill="x")
+        self._hint(pad, "When this app comes to the front, the deck shows this page, and goes back when you "
+                        "leave the app. Part of the name is enough. Put a comma between two apps. "
+                        "Leave it empty to turn this off.")
 
     def _caption(self, parent, text):
         tk.Label(parent, text=text.upper(), font=FONT["cap"], bg=parent.cget("bg"), fg=MUTED,
@@ -2214,6 +2248,18 @@ class Window:
                             "clicking their X, so anything unsaved still asks first. Also fully quits "
                             "LM Studio (frees its AI model from the graphics card) and CurseForge. "
                             "Never closes Steam, Discord, Spotify, game launchers, OBS, Claude or Windows.")
+        elif t == "timer":
+            minutes = int(a.get("minutes") or 10)
+            self._field(box, "Minutes")
+            _f, _e, var = self._entry(box, str(minutes), lambda v: v.strip().isdigit() and 1 <= int(v) <= 180
+                                      and self.set_act("timer", "minutes", int(v)))
+            _f.pack(fill="x")
+            row = tk.Frame(box, bg=CARD2)
+            row.pack(fill="x", pady=(8, 0))
+            for n in (5, 10, 25, 60):
+                Btn(row, f"{n} min", lambda n=n: var.set(str(n)), small=True).pack(side="left", padx=(0, 6))
+            self._hint(box, "Tap to start, tap again to stop. It rings for up to a minute when it is done, on any "
+                            "page. From 1 to 180 minutes. Goes well with the “Timer” live info key.")
         elif t == "stopwatch":
             self._hint(box, "Goes well with the “Stopwatch” live info key.")
         else:

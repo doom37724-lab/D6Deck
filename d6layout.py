@@ -121,6 +121,7 @@ PAGE4 = {
     "8": PAGE_KEY,
     "9": {"label": "Game Mode", "icon": "gamepad", "color": "#b42318",
           "action": {"type": "game_mode"}},
+    "10": {"widget": "timer", "color": "#1c2430", "action": {"type": "timer", "minutes": 10}},
 }
 
 # Stream page: Twitch chat on the whole deck, Streamlabs mute keys, Twitch info and mod keys.
@@ -158,5 +159,6 @@ DEFAULT_SETTINGS = {
     "sounds": True,           # little sound effects in the games
     "twitch_channel": "",     # Twitch channel whose chat the "Chat view" key shows
     "twitch_client_id": "",   # Client ID of your own app on dev.twitch.tv (live info, mod keys)
+    "auto_pages": [],         # per page: the app that opens it by itself ("" = none)
     "streamlabs_token": "",   # Streamlabs Remote Control token (only if Streamlabs runs as admin)
 }

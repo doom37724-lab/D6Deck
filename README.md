@@ -28,6 +28,9 @@ does, then press **Save to deck**.
   all 15 keys like one big screen; Streamlabs mute keys show ON AIR / MUTED; Twitch keys show
   LIVE and viewers, followers and your newest follower, and turn slow mode and emote-only on
   and off or clear chat. Set it up in **Settings › Streaming** (the steps are written there).
+- **Timer keys:** a countdown on a key that rings when it is done.
+- **Pages that open by themselves:** pick an app for a page, and the deck switches to it when that app
+  is in front, then back again.
 - **Check for updates:** a button in **Settings › Updates** tells you if a newer version is on GitHub.
   It only looks when you press it.
 - **Doesn't freeze when the PC turns off:** the D6 is put to sleep on shutdown and sleep.

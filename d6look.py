@@ -1181,6 +1181,7 @@ WIDGETS = {
     "cpu": {"label": "CPU", "desc": "How busy the processor is"},
     "ram": {"label": "Memory", "desc": "How much memory is in use"},
     "stopwatch": {"label": "Stopwatch", "desc": "A stopwatch"},
+    "timer": {"label": "Timer", "desc": "Counts down and rings when it is done"},
     "theme": {"label": "Theme", "desc": "Name of the current look"},
     "saver": {"label": "Screen saver", "desc": "Name of the current screen saver"},
     "sl_mute": {"label": "Streamlabs mute", "desc": "Mutes a Streamlabs source and shows if it is muted"},
@@ -1221,6 +1222,20 @@ def stopwatch_seconds(cfg):
     if sw.get("running") and sw.get("since") is not None:
         t += time.monotonic() - sw["since"]
     return t
+
+
+def timer_minutes(action):
+    """How long a timer key counts down: 1 to 180 minutes (10 when it isn't set)."""
+    try:
+        return max(1, min(180, int((action or {}).get("minutes") or 10)))
+    except (TypeError, ValueError):
+        return 10
+
+
+def timer_left(k, cfg):
+    """Seconds left on this key's timer (0 or less = ringing), or None when it isn't running."""
+    t = (cfg.get("timers") or {}).get(timer_minutes(k.get("action")))
+    return t[0] - time.monotonic() if t else None
 
 
 def _w_clock(k, cfg, live):
@@ -1416,6 +1431,29 @@ def _w_stopwatch(k, cfg, live):
     return c.done()
 
 
+def _w_timer(k, cfg, live):
+    c = Canvas(cfg, k.get("color", "#1c2430"))
+    total = timer_minutes(k.get("action")) * 60
+    left = timer_left(k, cfg)
+    mono = c.theme == "mono"
+    name = str(k.get("label") or "TIMER").upper()
+    if left is None:
+        c.ring(0, full=True)
+        c.icon("stopwatch", 0.26, 0.5, 0.33, color=c.ink.sub, glow=False)
+        c.number(fmt_time(total), 0.62, 0.22, maxw=0.5, fill=c.ink.sub, glow=False)
+    elif left > 0:
+        color = None if mono else AMBER if left <= 60 else GREEN
+        c.ring(left / total, color=color, full=True)
+        c.number(fmt_time(math.ceil(left)), 0.455, 0.27, maxw=0.56)
+        c.caption(name, 0.675, fill=color or c.ink.sub, size=0.135, maxw=0.5)
+    else:                                          # done: the ring blinks until it is tapped
+        on = int(-left * 2) % 2 == 0
+        c.ring(1.0 if on else 0, color=None if mono else RED, full=True)
+        c.number("0:00", 0.455, 0.27, maxw=0.56, fill=None if mono else RED)
+        c.caption("DONE", 0.675, fill=c.ink.sub, size=0.135, maxw=0.5)
+    return c.done()
+
+
 def _w_theme(k, cfg, live):
     c = Canvas(cfg, k.get("color", "#7a2a5c"))
     c.icon_label("palette", THEMES[c.theme])
@@ -1523,7 +1561,7 @@ _WIDGET_DRAW = {
     "clock": _w_clock, "brightness": _w_brightness, "status": _w_status, "volume": _w_volume,
     "spotify_cover": _w_spotify_cover, "spotify_title": _w_spotify_title,
     "spotify_time": _w_spotify_time, "play_pause": _w_play_pause, "page": _w_page,
-    "cpu": _w_meter, "ram": _w_meter, "stopwatch": _w_stopwatch, "theme": _w_theme,
+    "cpu": _w_meter, "ram": _w_meter, "stopwatch": _w_stopwatch, "theme": _w_theme, "timer": _w_timer,
     "saver": _w_saver, "sl_mute": _w_sl_mute, "tw_viewers": _w_tw_viewers,
     "tw_followers": _w_tw_followers, "tw_slow": _w_tw_mode, "tw_emote": _w_tw_mode,
 }
@@ -1550,6 +1588,11 @@ def signature(k, cfg, live):
         return (cfg.get("page", 0), len(cfg.get("pages") or []))
     if w == "stopwatch":
         return int(stopwatch_seconds(cfg)), bool((cfg.get("stopwatch") or {}).get("running"))
+    if w == "timer":
+        left = timer_left(k, cfg)
+        if left is None:
+            return ("off", timer_minutes(k.get("action")))
+        return ("on", math.ceil(left)) if left > 0 else ("done", int(-left * 2) % 2)
     if w == "theme":
         return cfg.get("theme")
     if w == "saver":

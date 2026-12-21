@@ -3,6 +3,16 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
+## 1.6.0 – not released yet
+
+### Added
+- **Timer key:** tap it to start a countdown (1 to 180 minutes, you choose), tap again to stop it.
+  The key shows the time left, and it rings on any page when it is done. New setups have a
+  10-minute one on page 4. In the key editor it is the **Timer** live info key.
+- **Pages that open by themselves:** choose an app for a page, and the deck shows that page when
+  the app comes to the front, then goes back when you leave it. In the settings window, open a
+  page without clicking a key. If you turn the page yourself, the deck stays where you put it.
+
 ## 1.5.0 – 19 December 2026
 
 ### Added

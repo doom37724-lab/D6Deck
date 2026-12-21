@@ -87,7 +87,7 @@ OFFSCREEN_DONE_PATH = BASE / "d6deck.offscreen.done"  # the answer: "ok" or "err
 OFFSCREEN_W, OFFSCREEN_H = 800, 480
 LOG_PATH = BASE / "d6deck.log"
 MUTEX_NAME = "Local\\d6deck_single_instance"
-VERSION = "1.5.0"  # also update CHANGELOG.md when this changes
+VERSION = "1.6.0"  # also update CHANGELOG.md when this changes
 RELEASES_PAGE = "https://github.com/doom37724-lab/D6Deck/releases/latest"
 LATEST_API = "https://api.github.com/repos/doom37724-lab/D6Deck/releases/latest"
 
@@ -115,6 +115,9 @@ DEFAULT_CONFIG = {
     "twitch": {"channel": "", "client_id": ""},
     # Streamlabs Desktop's Remote Control token: only needed when Streamlabs runs as administrator.
     "streamlabs": {"token": ""},
+    # Pages that open by themselves: for each page, part of the name of the app that opens it
+    # ("" = none). Set in the settings window.
+    "auto_pages": [],
 }
 
 
@@ -191,6 +194,7 @@ def load_config():
     cfg["pages"] = load_buttons()
     cfg["page"] = 0
     cfg["stopwatch"] = {"running": False, "elapsed": 0.0, "since": None}
+    cfg["timers"] = {}  # minutes -> [when it is done, when to ring next]
     return cfg
 
 
@@ -1255,6 +1259,41 @@ def find_spotify_window():
     return max(found)[1] if found else None
 
 
+def front_app():
+    """Lower-case exe name of the app in front ("" when there is none or Windows won't say)."""
+    import ctypes
+    from ctypes import wintypes
+    u, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    hwnd = u.GetForegroundWindow()
+    if not hwnd:
+        return ""
+    pid = wintypes.DWORD()
+    u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    h = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+        if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return os.path.basename(buf.value).lower()
+        return ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def page_for_app(exe, auto_pages, npages):
+    """Which page (0 = the first) opens by itself for this app, or None."""
+    exe = exe.lower().removesuffix(".exe")
+    if not exe or not isinstance(auto_pages, list):
+        return None
+    for i, names in enumerate(auto_pages[:npages]):
+        for name in str(names or "").lower().split(","):
+            name = name.strip().removesuffix(".exe")
+            if len(name) >= 2 and name in exe:
+                return i
+    return None
+
+
 def focus_window(hwnd):
     """Bring a window to the front (Windows only lets us do this with a small trick)."""
     import ctypes
@@ -1573,6 +1612,9 @@ def blank(deck):
     deck.brightness(0)
 
 
+TIMER_RINGS_FOR = 60  # seconds a finished timer keeps ringing if nobody taps its key
+
+
 class Session:
     """One connection to the D6: shows the pages, reacts to key presses, and hands the
     screens over to a screen saver or a game when asked. run() returns "stop", "quit" or
@@ -1596,6 +1638,9 @@ class Session:
         self.screen_off_dark = False  # True while the keys are dark because the PC's screen is off
         self.last_keep_alive = 0.0
         self.tick_error = None  # the last drawing problem logged (so it isn't logged 10x a second)
+        self.front = self.front_seen = ""  # the app in front: at the last look, and last acted on
+        self.next_front_look = 0.0
+        self.auto_from = self.auto_page = None  # the page to go back to, and the one that opened itself
         live.sl_token = str((cfg.get("streamlabs") or {}).get("token", "") or "")
         if getattr(live, "actions", None) is None:  # one helper for the whole run
             live.actions = ActionWorker(live)
@@ -1862,6 +1907,8 @@ class Session:
         RELOAD_PATH.unlink(missing_ok=True)
         new = load_config()
         new["stopwatch"] = self.cfg["stopwatch"]
+        new["timers"] = self.cfg.get("timers") or {}
+        self.auto_from = self.auto_page = None
         self.cfg.clear()
         self.cfg.update(new)
         self.live.sl_token = str((new.get("streamlabs") or {}).get("token", "") or "")
@@ -1932,6 +1979,8 @@ class Session:
             save_state(self.cfg)
         elif t == "stopwatch":
             self.tap_stopwatch()
+        elif t == "timer":
+            self.tap_timer(a)
         elif t == "game":
             self.start_game(a.get("name", ""))
         elif t == "toy":
@@ -1944,6 +1993,7 @@ class Session:
 
     def turn_page(self, pos, to):
         pages, old = self.cfg["pages"], self.page
+        self.auto_from = self.auto_page = None  # you chose a page yourself: stay there
         if to == "next":
             self.page = (self.page + 1) % len(pages)
         elif to == "prev":
@@ -1967,6 +2017,58 @@ class Session:
             sw["elapsed"] = 0.0
         else:
             sw.update(running=True, since=time.monotonic())
+
+    def tap_timer(self, a):
+        """First tap starts the countdown; a tap while it runs or rings stops it."""
+        minutes = look.timer_minutes(a)
+        timers = self.cfg.setdefault("timers", {})
+        if minutes in timers:
+            del timers[minutes]
+        else:
+            end = time.monotonic() + minutes * 60
+            timers[minutes] = [end, end]
+
+    def tick_timers(self, now):
+        """Ring when a countdown is done: on every page, during games and with the screens off."""
+        timers = self.cfg.get("timers") or {}
+        for minutes, (end, ring) in list(timers.items()):
+            if now >= end + TIMER_RINGS_FOR:
+                del timers[minutes]
+            elif now >= ring:
+                if ring == end:
+                    log(f"Timer done ({minutes} min)")
+                timers[minutes][1] = now + 3
+                fun.sound("timer", {"sounds": True})  # asked for, so not part of the "Sounds" switch
+
+    def follow_front(self, now):
+        """Open a page by itself when its app comes to the front, and go back afterwards."""
+        if now < self.next_front_look:
+            return
+        self.next_front_look = now + 0.5
+        autos = self.cfg.get("auto_pages")
+        if not isinstance(autos, list) or not any(autos) or self.armed_pos is not None or self.anims:
+            return
+        exe = front_app()
+        if exe != self.front:  # wait for the next look, so switching past an app does nothing
+            self.front = exe
+            return
+        if not exe or exe == self.front_seen:
+            return
+        self.front_seen = exe
+        old, target = self.page, page_for_app(exe, autos, len(self.cfg["pages"]))
+        if target is not None:
+            if target == old:
+                return
+            if self.auto_from is None:
+                self.auto_from = old
+            self.auto_page = target
+        else:
+            target = self.auto_from if self.page == self.auto_page else None
+            self.auto_from = self.auto_page = None
+            if target is None or target == old:
+                return
+        self.page = target
+        self.show_page(1 if target > old else -1)
 
     def run_game_mode(self, pos, k, a):
         try:
@@ -2059,6 +2161,8 @@ class Session:
                 if outcome:
                     return outcome
             now = time.monotonic()
+            if not self.dark:
+                self.tick_timers(now)
             if self.game is not None:
                 self.in_game(self.game.tick, now)
             elif self.saver is not None:
@@ -2073,6 +2177,7 @@ class Session:
                     self.screen.wiped()
             elif not self.sleeping:
                 try:
+                    self.follow_front(now)
                     self.tick_page(now)
                     self.tick_error = None
                 except OSError:
@@ -2537,7 +2642,8 @@ class Host:
                 "sounds": bool(cfg.get("sounds", True)),
                 "twitch_channel": str((cfg.get("twitch") or {}).get("channel", "")),
                 "twitch_client_id": str((cfg.get("twitch") or {}).get("client_id", "")),
-                "streamlabs_token": str((cfg.get("streamlabs") or {}).get("token", ""))}
+                "streamlabs_token": str((cfg.get("streamlabs") or {}).get("token", "")),
+                "auto_pages": cfg["auto_pages"] if isinstance(cfg.get("auto_pages"), list) else []}
 
     def load(self):
         cfg = load_config()
@@ -2557,6 +2663,7 @@ class Host:
                          "client_id": str(s.get("twitch_client_id", "")).strip()}
         raw["streamlabs"] = {**(raw.get("streamlabs") or {}),
                              "token": str(s.get("streamlabs_token", "")).strip()}
+        raw["auto_pages"] = [str(n or "").strip() for n in (s.get("auto_pages") or [])]
         write_json(CONFIG_PATH, raw)
         state = read_json(STATE_PATH, {}) or {}
         state.update(brightness=max(MIN_BRIGHTNESS, min(100, int(s["brightness"]))),
@@ -2581,6 +2688,13 @@ class Host:
 
     def running(self):
         return is_running()
+
+    def open_apps(self):
+        """Names of the apps with a window right now (for "open this page by itself")."""
+        skip = {"explorer", "d6deck", "python", "pythonw", "py", "pyw", "textinputhost",
+                "applicationframehost", "systemsettings", "shellexperiencehost"}
+        names = {n.removesuffix(".exe") for n in _app_windows()}
+        return sorted(names - skip)
 
     # Updates (the settings window's "Updates" card)
     version = VERSION
