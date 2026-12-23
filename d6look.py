@@ -1505,7 +1505,7 @@ def _w_dd_weather(k, cfg, live):
     if not w:
         c.icon("cloud", 0.42, 0.5, 0.36, color=c.ink.sub, glow=False)
         c.caption("Weather", 0.75, fill=c.ink.sub, size=0.14)
-        c.caption("no Driftdock" if st is None else "hidden" if st.get("video") else "add a ZIP", 0.89,
+        c.caption("no Driftdock" if st is None else "hidden" if st.get("video") else "not yet", 0.89,
                   fill=c.ink.sub, size=0.12)
         return c.done(0.8)
     sky = SKY.get(w.get("sky"), SKY["cloudy"])
