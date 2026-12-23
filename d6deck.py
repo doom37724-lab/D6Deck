@@ -64,6 +64,7 @@ except ImportError as e:
              "Install with:  pip install hidapi pillow pynput")
 import d6fun as fun
 import d6layout
+import d6drift as drift
 import d6stream as stream
 
 VID, PID = 0x3142, 0x0007
@@ -87,7 +88,7 @@ OFFSCREEN_DONE_PATH = BASE / "d6deck.offscreen.done"  # the answer: "ok" or "err
 OFFSCREEN_W, OFFSCREEN_H = 800, 480
 LOG_PATH = BASE / "d6deck.log"
 MUTEX_NAME = "Local\\d6deck_single_instance"
-VERSION = "1.6.0"  # also update CHANGELOG.md when this changes
+VERSION = "1.7.0"  # also update CHANGELOG.md when this changes
 RELEASES_PAGE = "https://github.com/doom37724-lab/D6Deck/releases/latest"
 LATEST_API = "https://api.github.com/repos/doom37724-lab/D6Deck/releases/latest"
 
@@ -787,12 +788,12 @@ class Live:
     def close(self):
         if self.media is not None:
             self.media.stop_flag = True
-        for part in (self._sl, self._tw, self._chat):
+        for part in (self._sl, self._tw, self._chat, self._dd):
             if part is not None:
                 part.stop_flag = True
 
     # Stream page helpers: each starts its helper thread the first time it is needed.
-    _sl = _tw = _chat = None
+    _sl = _tw = _chat = _dd = None
     sl_token = ""  # set from config.json by the Session
 
     def streamlabs(self):
@@ -817,6 +818,11 @@ class Live:
             self._chat = stream.Chat(channel)
             self._chat.start()
         return self._chat
+
+    def driftdock(self):
+        if self._dd is None:
+            self._dd = drift.Driftdock()
+        return self._dd
 
     def sl_source(self, name):
         return self.streamlabs().source(name)
@@ -1500,6 +1506,8 @@ def run_action(a, live):
             do_action({"type": "hotkey", "target": "media_volume_mute"})
     elif t == "sl_mute":
         live.streamlabs().toggle_mute(a.get("source", ""))
+    elif t == "driftdock":
+        live.driftdock().press(a)
     elif t == "tw_slow":
         live.twitch().toggle_slow(a.get("seconds", 30))
     elif t == "tw_emote":

@@ -548,6 +548,7 @@ _ICON_TABLE = {
     "star": (0xE735, "Star"),
     "star_outline": (0xE734, "Star (outline)"),
     "flag": (0xE7C1, "Flag"),
+    "cloud": (0xE753, "Cloud"),
     "bolt": (0xE945, "Lightning"),
     "thumbs_up": (0xE8E1, "Thumbs up"),
     "smile": (0xE76E, "Smile"),
@@ -1184,6 +1185,10 @@ WIDGETS = {
     "timer": {"label": "Timer", "desc": "Counts down and rings when it is done"},
     "theme": {"label": "Theme", "desc": "Name of the current look"},
     "saver": {"label": "Screen saver", "desc": "Name of the current screen saver"},
+    "dd_weather": {"label": "Driftdock weather", "desc": "Temperature and sky, from Driftdock"},
+    "dd_graphics": {"label": "Driftdock graphics", "desc": "Shows if Driftdock's graphics are on"},
+    "dd_scene": {"label": "Driftdock picture", "desc": "Which music picture is on the desktop"},
+    "dd_app": {"label": "Volume of one app", "desc": "How loud one app is, from Driftdock"},
     "sl_mute": {"label": "Streamlabs mute", "desc": "Mutes a Streamlabs source and shows if it is muted"},
     "tw_viewers": {"label": "Twitch viewers", "desc": "LIVE or offline, and how many are watching"},
     "tw_followers": {"label": "Twitch followers", "desc": "Follower count and your newest follower"},
@@ -1476,6 +1481,80 @@ def _short(name, n=12):
     return name if len(name) <= n else name[:n - 1] + "…"
 
 
+def _dd(live):
+    """What Driftdock says right now (None = it isn't there)."""
+    d = live.driftdock() if hasattr(live, "driftdock") else None
+    state = d.get() if d is not None else None
+    return state if isinstance(state, dict) else None
+
+
+def _dd_app(k, live):
+    if _dd(live) is None:
+        return None
+    a = live.driftdock().app((k.get("action") or {}).get("app"))
+    return a if isinstance(a, dict) else None
+
+
+SKY = {"clear": "\u2600\ufe0f", "partly": "\u26c5", "cloudy": "\u2601\ufe0f", "fog": "\U0001F32B\ufe0f",
+       "rain": "\U0001F327\ufe0f", "snow": "\U0001F328\ufe0f", "storm": "\u26c8\ufe0f"}
+
+
+def _w_dd_weather(k, cfg, live):
+    c, st = Canvas(cfg, k.get("color", "#1d4f73")), _dd(live)
+    w = (st or {}).get("weather")
+    if not w:
+        c.icon("cloud", 0.42, 0.5, 0.36, color=c.ink.sub, glow=False)
+        c.caption("Weather", 0.75, fill=c.ink.sub, size=0.14)
+        c.caption("no Driftdock" if st is None else "hidden" if st.get("video") else "add a ZIP", 0.89,
+                  fill=c.ink.sub, size=0.12)
+        return c.done(0.8)
+    sky = SKY.get(w.get("sky"), SKY["cloudy"])
+    if w.get("sky") == "clear" and not w.get("light"):
+        sky = "\U0001F319"
+    c.icon(sky, 0.36, 0.5, 0.25, glow=False)
+    c.number(f"{w['now']}\u00b0", 0.61, 0.34)
+    c.caption(str(w.get("words", "")), 0.88, fill=c.ink.label, size=0.13)
+    return c.done()
+
+
+def _w_dd_graphics(k, cfg, live):
+    st = _dd(live)
+    on = bool(st and st.get("graphics"))
+    c = Canvas(cfg, k.get("color", "#5b3fa8") if on else "#2a2f3a")
+    c.icon("palette", 0.40, 0.5, 0.36, color=None if on else c.ink.sub, glow=on)
+    c.caption(_short(k.get("label") or "Graphics"), 0.75, fill=c.ink.label if on else c.ink.sub, size=0.14)
+    c.caption("no Driftdock" if st is None else "ON" if on else "OFF", 0.89, size=0.13,
+              fill=GREEN if on and c.theme != "mono" else c.ink.sub)
+    return c.done(1.0 if st else 0.8)
+
+
+def _w_dd_scene(k, cfg, live):
+    st = _dd(live)
+    scene = (st or {}).get("scene")
+    on = bool(st and st.get("graphics") and scene != "off")
+    c = Canvas(cfg, k.get("color", "#1c96ac") if on else "#2a2f3a")
+    c.icon({"bars": "speed", "glow": "sun", "ring": "record"}.get(scene, "monitor"), 0.40, 0.5, 0.36,
+           color=None if on else c.ink.sub, glow=on)
+    c.caption(_short(k.get("label") or "Desktop"), 0.75, fill=c.ink.label if on else c.ink.sub, size=0.14)
+    c.caption("no Driftdock" if st is None else str(scene or "").upper(), 0.89, fill=c.ink.sub, size=0.13)
+    return c.done(1.0 if st else 0.8)
+
+
+def _w_dd_app(k, cfg, live):
+    a, name = _dd_app(k, live), str((k.get("action") or {}).get("app") or "App")
+    c = Canvas(cfg, k.get("color", "#17402a") if a and not a["muted"] else "#5a1e24" if a else "#2a2f3a")
+    title = _short(k.get("label") or (a["name"] if a else name))
+    if a is None:
+        c.icon("speaker_muted", 0.36, 0.5, 0.38, color=c.ink.sub, glow=False)
+        c.caption(title, 0.75, fill=c.ink.sub, size=0.14)
+        c.caption("not open", 0.89, fill=c.ink.sub, size=0.12)
+        return c.done(0.8)
+    c.ring(a["level"] / 100, color=None if c.theme == "mono" else RED if a["muted"] else GREEN)
+    c.number("mute" if a["muted"] else str(a["level"]), 0.455, 0.25, maxw=0.5)
+    c.caption(title, 0.88, fill=c.ink.label, size=0.14)
+    return c.done()
+
+
 def _w_sl_mute(k, cfg, live):
     name = _sl_source_name(k)
     found, muted = live.sl_source(name) if hasattr(live, "sl_source") else (True, False)
@@ -1562,6 +1641,7 @@ _WIDGET_DRAW = {
     "spotify_cover": _w_spotify_cover, "spotify_title": _w_spotify_title,
     "spotify_time": _w_spotify_time, "play_pause": _w_play_pause, "page": _w_page,
     "cpu": _w_meter, "ram": _w_meter, "stopwatch": _w_stopwatch, "theme": _w_theme, "timer": _w_timer,
+    "dd_weather": _w_dd_weather, "dd_graphics": _w_dd_graphics, "dd_scene": _w_dd_scene, "dd_app": _w_dd_app,
     "saver": _w_saver, "sl_mute": _w_sl_mute, "tw_viewers": _w_tw_viewers,
     "tw_followers": _w_tw_followers, "tw_slow": _w_tw_mode, "tw_emote": _w_tw_mode,
 }
@@ -1597,6 +1677,15 @@ def signature(k, cfg, live):
         return cfg.get("theme")
     if w == "saver":
         return (cfg.get("screensaver") or {}).get("style")
+    if w == "dd_app":
+        a = _dd_app(k, live)
+        return a and (a["name"], a["level"], a["muted"])
+    if w in ("dd_weather", "dd_graphics", "dd_scene"):
+        st = _dd(live)
+        if st is None:
+            return None
+        t = st.get("weather") or {}
+        return (st.get("graphics"), st.get("scene"), st.get("video"), t.get("now"), t.get("words"), t.get("light"))
     if w == "sl_mute":
         return live.sl_source(_sl_source_name(k)) if hasattr(live, "sl_source") else None
     if w in ("tw_viewers", "tw_followers", "tw_slow", "tw_emote"):

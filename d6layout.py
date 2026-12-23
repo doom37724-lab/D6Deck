@@ -124,6 +124,30 @@ PAGE4 = {
     "10": {"widget": "timer", "color": "#1c2430", "action": {"type": "timer", "minutes": 10}},
 }
 
+# Driftdock page: keys for the Driftdock app (glass pill and dock). Not one of the standard pages:
+# it is only useful with Driftdock on the PC.
+def _dd(do, **more):
+    return {"type": "driftdock", "do": do, **more}
+
+
+DRIFTDOCK_PAGE = {
+    "1": {"widget": "dd_weather", "color": "#1d4f73", "action": _dd("weather")},
+    "2": {"widget": "dd_graphics", "color": "#5b3fa8", "action": _dd("graphics")},
+    "3": {"widget": "dd_scene", "color": "#1c96ac", "action": _dd("scene")},
+    "4": {"label": "Music", "icon": "notes", "color": "#146c37", "action": _dd("music")},
+    "5": {"label": "Video Mode", "icon": "camera_video", "color": "#7a2a5c", "action": _dd("video")},
+    "6": {"widget": "dd_app", "label": "Discord +", "color": "#4752c4", "action": _dd("app_volume", app="Discord", step=5)},
+    "7": {"widget": "dd_app", "label": "Spotify +", "color": "#146c37", "action": _dd("app_volume", app="Spotify", step=5)},
+    "8": PAGE_KEY,
+    "9": {"label": "Search", "icon": "search", "color": "#3a4a5c", "action": _dd("search")},
+    "10": {"label": "New Files", "icon": "folder", "color": "#b08800", "action": _dd("files")},
+    "11": {"label": "Discord -", "icon": "vol_down", "color": "#343c8f", "action": _dd("app_volume", app="Discord", step=-5)},
+    "12": {"label": "Spotify -", "icon": "vol_down", "color": "#0f4d28", "action": _dd("app_volume", app="Spotify", step=-5)},
+    "13": {"label": "Notes", "icon": "paste", "color": "#6e40c9", "action": _dd("notes")},
+    "14": {"label": "Quick", "icon": "gear", "color": "#3d4451", "action": _dd("quick")},
+    "15": {"label": "Start", "icon": "apps", "color": "#1f6feb", "action": _dd("start")},
+}
+
 # Stream page: Twitch chat on the whole deck, Streamlabs mute keys, Twitch info and mod keys.
 # Mute keys find the Streamlabs source by name ("Mic" finds "Microphone (...)").
 PAGE_STREAM = {

@@ -3,6 +3,14 @@
 Every update that goes on GitHub is listed here, newest first.
 Downloads are on the [Releases page](https://github.com/doom37724-lab/D6Deck/releases).
 
+## 1.7.0 – 23 December 2026
+
+### Added
+- **Driftdock keys:** control the [Driftdock](https://github.com/doom37724-lab/Driftdock) app (0.6 or newer)
+  from the deck: open its pages, switch its graphics and desktop picture, and turn one app, like
+  Discord, up or down. Live keys show the weather, the graphics and how loud an app is.
+  If Driftdock is closed, pressing one of these keys opens it.
+
 ## 1.6.0 – 21 December 2026
 
 ### Added

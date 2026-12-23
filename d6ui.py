@@ -34,6 +34,7 @@ from tkinter import colorchooser, filedialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
+import d6drift as drift
 import d6look as look
 
 NKEYS = 15
@@ -64,6 +65,7 @@ ACTIONS = [
     ("obsidian", "Obsidian: notes"),
     ("chat_view", "Stream: show Twitch chat on all keys"),
     ("sl_mute", "Streamlabs: mute / unmute a source"),
+    ("driftdock", "Driftdock: pages, graphics, one app's volume"),
     ("tw_slow", "Twitch: slow mode on / off"),
     ("tw_emote", "Twitch: emote-only chat on / off"),
     ("tw_clear", "Twitch: clear chat"),
@@ -86,11 +88,15 @@ NEW_ACTION = {"launch": {"target": ""}, "url": {"target": "https://"}, "launch_a
               "hotkey": {"target": ""}, "text": {"target": ""}, "command": {"target": ""},
               "volume": {"delta": 4}, "brightness": {"delta": 10}, "page": {"to": "next"},
               "obsidian": {"do": "open"}, "sl_mute": {"source": "Mic"}, "tw_slow": {"seconds": 30},
-              "timer": {"minutes": 10}}
+              "timer": {"minutes": 10}, "driftdock": {"do": "music"}}
 # Live keys that only make sense with their own action: picking one sets it up.
 WIDGET_ACTIONS = {"sl_mute": {"type": "sl_mute", "source": "Mic"},
                   "tw_slow": {"type": "tw_slow", "seconds": 30}, "tw_emote": {"type": "tw_emote"},
-                  "timer": {"type": "timer", "minutes": 10}}
+                  "timer": {"type": "timer", "minutes": 10},
+                  "dd_weather": {"type": "driftdock", "do": "weather"},
+                  "dd_graphics": {"type": "driftdock", "do": "graphics"},
+                  "dd_scene": {"type": "driftdock", "do": "scene"},
+                  "dd_app": {"type": "driftdock", "do": "app_mute", "app": "Discord"}}
 # What an Obsidian key can do (the same list as d6deck.OBSIDIAN_DO).
 OBSIDIAN_DO = [("open", "Open the vault"), ("daily", "Open today's daily note"),
                ("new", "Make a new note"), ("search", "Search the vault"),
@@ -174,6 +180,17 @@ def clean_action(action):
         a["seconds"] = whole_number(a.get("seconds", 30), 3, 120, "The slow mode wait")
     elif kind == "timer":
         a["minutes"] = whole_number(a.get("minutes", 10), 1, 180, "The timer's minutes")
+    elif kind == "driftdock":
+        a["do"] = a.get("do") if a.get("do") in drift.DO else "music"
+        a["app"] = " ".join(str(a.get("app", "")).split())[:80]
+        if a["do"] in ("app_volume", "app_mute") and not a["app"]:
+            raise Problem("Type which app this Driftdock key is for, like Discord.")
+        if a["do"] == "app_volume":
+            a["step"] = whole_number(a.get("step", 5), -50, 50, "The volume step") or 5
+        else:
+            a.pop("step", None)
+        if a["do"] not in ("app_volume", "app_mute"):
+            a.pop("app", None)
     elif kind == "obsidian":
         a["do"] = a.get("do") if a.get("do") in dict(OBSIDIAN_DO) else "open"
         a["vault"] = str(a.get("vault", "")).strip()
@@ -2230,6 +2247,18 @@ class Window:
             self._hint(box, "Part of the name is enough: “Mic” finds “Microphone (fifine Microphone)”. "
                             "Streamlabs Desktop must be open (as administrator it also needs the Remote "
                             "Control token in Settings › Streaming). Goes well with the “Streamlabs mute” live key.")
+        elif t == "driftdock":
+            ids = list(drift.DO)
+            do = a.get("do") if a.get("do") in ids else "music"
+            self._field(box, "What Driftdock should do")
+            self._combo(box, [drift.DO[i][0] for i in ids], ids.index(do),
+                        lambda i: (self.set_act("", "do", ids[i]), self.render_editor())).pack(fill="x")
+            if do in ("app_volume", "app_mute"):
+                text_field("Which app (part of its name is enough)", "app", tag="dda")
+            if do == "app_volume":
+                text_field("How much, like 5 or -5", "step", tag="dds")
+            self._hint(box, "Works with Driftdock 0.6 or newer on this PC. If it isn't running, the key opens it. "
+                            "Goes well with the Driftdock live info keys.")
         elif t == "tw_slow":
             text_field("Seconds between messages (3 to 120)", "seconds", tag="tws")
             self._hint(box, "Needs Twitch connected in Settings › Streaming.")

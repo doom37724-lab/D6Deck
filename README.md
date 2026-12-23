@@ -103,6 +103,7 @@ See [CHANGELOG.md](CHANGELOG.md) for everything added, fixed and removed in each
 | `d6look.py` | How keys look: themes, icons, live keys |
 | `d6fun.py` | Screen savers, games and toys |
 | `d6ui.py` | The settings window |
+| `d6drift.py` | Driftdock keys: talks to the Driftdock app on this PC |
 | `d6stream.py` | Stream page: Streamlabs, Twitch info and the chat view |
 | `d6layout.py` | The default buttons for new installs |
 | `install.bat` | One-click setup when running from source |
